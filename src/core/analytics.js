@@ -134,7 +134,7 @@ export function buildSupervisorReport(records, { now, days = 7, templateId = 'al
     .filter((x) => x.flags.length)
     .sort((a, b) => b.flags.filter((f) => f.severity === SEVERITY.critical).length - a.flags.filter((f) => f.severity === SEVERITY.critical).length
       || b.record.completed_at - a.record.completed_at)
-    .map((x) => ({ id: x.record.record_id, enumerator: x.record.enumerator_id || 'unassigned', template: x.template.name, completedAt: x.record.completed_at, flags: x.flags }));
+    .map((x) => ({ id: x.record.record_id, enumerator: x.record.enumerator_id || 'unassigned', template: x.template.name, completedAt: x.record.completed_at, flags: x.flags, demo: Boolean(x.record.demo) }));
 
   return {
     filters: { days, templateId, enumeratorId, enumerators },

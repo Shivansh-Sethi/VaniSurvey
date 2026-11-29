@@ -5,7 +5,8 @@ import { writeXlsx } from '../core/xlsx.js';
 import { ROLES } from '../data/auth.js';
 import { extractAll } from '../core/extractor.js';
 import { buildFeedback, checkRecord, runVerificationLoop, verifyWithAgent } from '../core/verifier.js';
-import { SYNC_STATUS, newDraft } from '../data/records.js';
+import { SYNC_STATUS, newDraft, toSyncedSummary } from '../data/records.js';
+import { generateDemoDraft, generateDemoRecords } from '../data/supervisor.js';
 import { StorageError, ValidationError, toUserMessage } from '../lib/errors.js';
 import { isEmpty } from '../lib/html.js';
 import { WISPR_FIELD_HINT, WISPR_HINT, pickAdapter, speechErrorMessage, speechUnavailableReason } from '../speech/adapters.js';
@@ -59,7 +60,8 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     sampleIndex: {},
     auth: { error: '', busy: false, demoAccounts: null, lastId: '' },
     admin: { importResult: null, importing: false, teamError: '', busy: false },
-    supervisor: { days: 7, templateId: 'all', enumeratorId: 'all', report: null, loading: false, detail: null, detailMetrics: null, detailFlags: [] },
+    supervisor: { days: 7, templateId: 'all', enumeratorId: 'all', report: null, loading: false, error: '', detail: null, detailMetrics: null, detailFlags: [] },
+    enumeratorFlagged: { items: [], loading: false, error: '' },
   };
   let saveTimer = null;
   const CONVERT_DELAY_MS = 1500; // Wispr Flow inserts its text in one go; wait until input settles
@@ -70,6 +72,8 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   let toastTimer = null;
 
   const actor = () => (state.user ? `${state.user.id} ${state.user.name}` : 'unassigned');
+  const ownsRecord = (record) => state.user?.role === ROLES.enumerator
+    && (record.enumerator_id || '').trim().split(/\s+/)[0] === state.user.id;
   const audit = (rec, entries) => {
     rec.audit = appendAudit(rec.audit, entries);
   };
@@ -130,16 +134,36 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   const savedLabel = () =>
     state.savedAt ? `Saved locally ${state.savedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '';
 
-  const isMine = (record) => (record.enumerator_id || 'unassigned') === actor();
+  const isMine = (record) => record.demo || (record.enumerator_id || 'unassigned') === actor();
 
   async function refreshDashboard() {
     try {
       const { today, drafts } = await repo.dashboard();
       state.today = today;
-      state.draftCount = drafts.length;
       state.drafts = drafts.filter(isMine).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+      state.draftCount = state.drafts.length;
     } catch (err) {
       handleError(err, 'dashboard.load_failed');
+    }
+  }
+
+  async function ensureDashboardDemoData() {
+    try {
+      const demoRecords = generateDemoRecords({ now: now() });
+      const summaries = demoRecords
+        .map((record) => toSyncedSummary(record, { now: record.server_received_at }));
+      const added = await repo.seedDemoSummaries(summaries);
+      const draftAdded = await repo.seedDemoDraft(generateDemoDraft({
+        recordId: `DEMO-DRAFT-${state.user.id}`,
+        enumeratorId: actor(),
+        now: now(),
+      }));
+      const serverAdded = await supervisorSource.seedDemoRecords(demoRecords);
+      if (added) logger.info('dashboard.demo_seeded', { count: added });
+      if (draftAdded) logger.info('dashboard.demo_draft_seeded', { recordId: `DEMO-DRAFT-${state.user.id}` });
+      if (serverAdded) logger.info('dashboard.demo_server_seeded', { count: serverAdded });
+    } catch (err) {
+      handleError(err, 'dashboard.demo_seed_failed');
     }
   }
 
@@ -186,6 +210,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       samples: samples(),
       storageWarning: state.storageWarning,
       supervisor: state.supervisor,
+      enumeratorFlagged: state.enumeratorFlagged,
       speakingKey: state.speakingKey,
       ttsAvailable: tts.available(),
       now: new Date(now()),
@@ -270,6 +295,13 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     render();
   }
 
+  async function openDrafts() {
+    state.screen = 'drafts';
+    await refreshDashboard();
+    render();
+    win.scrollTo(0, 0);
+  }
+
   async function startNewSurvey() {
     stopRecording();
     await saveNow();
@@ -283,7 +315,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     go('capture');
   }
 
-  async function resumeDraft(id) {
+  async function resumeDraft(id = settings.get().lastDraftId) {
     const record = id && (await repo.get(id));
     if (!record || record.sync_status !== SYNC_STATUS.draft || !isMine(record)) {
       toast('That draft is no longer on this device.');
@@ -291,6 +323,11 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       render();
       return;
     }
+    if (state.user?.role !== ROLES.supervisor && (record.enumerator_id || 'unassigned') !== actor()) {
+      toast('You can only resume drafts saved under your account.');
+      return;
+    }
+    settings.update({ lastDraftId: record.record_id });
     state.record = record;
     state.completed = null;
     state.savedAt = record.updated_at ? new Date(record.updated_at) : null; // not another survey's save time
@@ -666,8 +703,8 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     const notes = {};
     const corrections = [];
     for (const [key, r] of Object.entries(found)) {
-      const source = rec.meta[key]?.source;
-      if (source === 'typed' || source === 're-spoken' || rec.meta[key]?.manual) continue; // never overwrite a manual fix
+      const existingSource = rec.meta[key]?.source;
+      if (existingSource === 'typed' || existingSource === 're-spoken' || rec.meta[key]?.manual) continue; // never overwrite a manual fix
       rec.values[key] = r.value;
       rec.meta[key] = { confidence: r.confidence, source, corrected: Boolean(r.corrected) };
       if (r.corrected) {
@@ -860,10 +897,27 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       state.modal = null;
       render();
     },
-    'dialog-leave': () => (state.leaveTarget === 'supervisor' ? goHome().then(openSupervisor) : goHome()),
+    'dialog-leave': async () => {
+      const target = state.leaveTarget;
+      await goHome();
+      if (target === 'supervisor') return openSupervisor();
+      if (target === 'supervisor-forms') return openSupervisorForms();
+      if (target === 'supervisor-flagged') return openSupervisorFlagged();
+      if (target === 'enumerator-flagged') return openEnumeratorFlagged();
+      if (target === 'drafts') return openDrafts();
+      return undefined;
+    },
     'nav-supervisor': () => (state.record && !isCompleted() ? openLeaveDialog('supervisor') : goHome().then(openSupervisor)),
+    'nav-forms': () => (state.record && !isCompleted() ? openLeaveDialog('supervisor-forms') : goHome().then(openSupervisorForms)),
+    'nav-flagged': () => {
+      const target = state.user?.role === ROLES.supervisor ? 'supervisor-flagged' : 'enumerator-flagged';
+      const open = state.user?.role === ROLES.supervisor ? openSupervisorFlagged : openEnumeratorFlagged;
+      return state.record && !isCompleted() ? openLeaveDialog(target) : goHome().then(open);
+    },
+    'nav-drafts': () => (state.record && !isCompleted() ? openLeaveDialog('drafts') : goHome().then(openDrafts)),
     'sup-refresh': () => loadSupervisorReport(),
     'sup-record': (el) => openSupervisorRecord(el.dataset.id),
+    'enum-update-flagged': (el) => updateFlaggedRecord(el.dataset.id),
     'play-sample': () => playSample(),
     'sign-out': () => signOut(),
     'to-login': () => {
@@ -914,6 +968,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   async function loadSupervisorReport() {
     const sup = state.supervisor;
     sup.loading = true;
+    sup.error = '';
     render();
     try {
       let records = await supervisorSource.list();
@@ -929,6 +984,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
         sup.report = buildSupervisorReport(records, { now: now(), days: sup.days, templateId: sup.templateId, enumeratorId: 'all' });
       }
     } catch (err) {
+      sup.error = toUserMessage(err);
       handleError(err, 'supervisor.load_failed');
     } finally {
       sup.loading = false;
@@ -941,6 +997,116 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     state.supervisor.detail = null;
     await loadSupervisorReport();
     win.scrollTo(0, 0);
+  }
+
+  async function openSupervisorForms() {
+    state.screen = 'supervisor-forms';
+    state.supervisor.detail = null;
+    render();
+    win.scrollTo(0, 0);
+  }
+
+  async function openSupervisorFlagged() {
+    state.screen = 'supervisor-flagged';
+    state.supervisor.detail = null;
+    await loadSupervisorReport();
+    win.scrollTo(0, 0);
+  }
+
+  async function loadEnumeratorFlagged() {
+    const flagged = state.enumeratorFlagged;
+    flagged.loading = true;
+    flagged.error = '';
+    render();
+    try {
+      const records = await supervisorSource.list();
+      const items = [];
+      for (const record of records) {
+        if (!record.server_received_at || (!record.demo && !ownsRecord(record))) continue;
+        const flags = flagRecord(record);
+        if (!flags.length) continue;
+        const local = await repo.get(record.record_id);
+        items.push({
+          id: record.record_id,
+          demo: Boolean(record.demo),
+          template: getTemplate(record.survey_template_id).name,
+          completedAt: record.completed_at,
+          flags,
+          localStatus: local?.sync_status || '',
+        });
+      }
+      flagged.items = items.sort((a, b) => (b.completedAt || 0) - (a.completedAt || 0));
+    } catch (err) {
+      flagged.error = toUserMessage(err);
+      handleError(err, 'enumerator.flagged_load_failed');
+    } finally {
+      flagged.loading = false;
+      render();
+    }
+  }
+
+  async function openEnumeratorFlagged() {
+    state.screen = 'enumerator-flagged';
+    await loadEnumeratorFlagged();
+    win.scrollTo(0, 0);
+  }
+
+  async function updateFlaggedRecord(id) {
+    if (state.user?.role !== ROLES.enumerator) {
+      toast('Only an enumerator can update their flagged surveys.');
+      return;
+    }
+    const source = await supervisorSource.get(id);
+    if (!source || !source.server_received_at || (!source.demo && !ownsRecord(source))) {
+      toast('That flagged survey is no longer available for your account.');
+      await loadEnumeratorFlagged();
+      return;
+    }
+    const flags = flagRecord(source);
+    if (!flags.length) {
+      toast('This survey no longer needs an update.');
+      await loadEnumeratorFlagged();
+      return;
+    }
+    const local = await repo.get(id);
+    if (local?.sync_status === SYNC_STATUS.draft) {
+      await resumeDraft(id);
+      return;
+    }
+    if (local?.sync_status === SYNC_STATUS.queued) {
+      toast('An update for this survey is already waiting to sync.');
+      return;
+    }
+    if (local && local.sync_status !== SYNC_STATUS.synced) {
+      toast('This survey has unfinished local work. Open it from Draft forms first.');
+      return;
+    }
+    const startedAt = now();
+    const record = {
+      ...source,
+      original_created_at: source.original_created_at || source.created_at,
+      created_at: startedAt,
+      date: new Date(startedAt).toISOString().slice(0, 10),
+      correction_started_at: startedAt,
+      sync_status: SYNC_STATUS.draft,
+      updated_at: startedAt,
+    };
+    audit(record, [auditEntry({
+      type: AUDIT_TYPES.correctionStarted,
+      at: startedAt,
+      actor: actor(),
+      note: 'Enumerator reopened a flagged survey for correction',
+    })]);
+    try {
+      state.record = await repo.saveDraft(record);
+      settings.update({ lastDraftId: id });
+      state.savedAt = new Date(startedAt);
+      state.completed = null;
+      state.messages = [{ kind: 'info', en: `Updating flagged survey ${id}. Your changes will keep the same record ID.` }];
+      go('verify');
+    } catch (err) {
+      handleError(err, 'enumerator.flagged_update_start_failed', { recordId: id });
+    }
   }
 
   async function openSupervisorRecord(id) {
@@ -1020,6 +1186,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     state.user = user;
     state.auth = { error: '', busy: false, demoAccounts: null, lastId: '' };
     state.screen = 'home';
+    await ensureDashboardDemoData();
     await refreshDashboard();
     render();
   }
@@ -1117,7 +1284,8 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
 
   // ---------- access control ----------
   const PUBLIC_ACTIONS = new Set(['setup-demo', 'to-login', 'toggle-network']);
-  const SUPERVISOR_ACTIONS = new Set(['nav-supervisor', 'sup-refresh', 'sup-record', 'load-demo', 'sup-tab', 'form-example', 'form-archive', 'team-remove']);
+  const SUPERVISOR_ACTIONS = new Set(['nav-supervisor', 'nav-forms', 'sup-refresh', 'sup-record', 'load-demo', 'sup-tab', 'form-example', 'form-archive', 'team-remove']);
+  const ENUMERATOR_ACTIONS = new Set(['enum-update-flagged']);
   const PUBLIC_FORMS = new Set(['login', 'setup']);
 
   function authorize(name, { isForm = false } = {}) {
@@ -1129,6 +1297,11 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     if (!state.user) {
       state.screen = landingScreen();
       render();
+      return false;
+    }
+    if (!isForm && ENUMERATOR_ACTIONS.has(name) && state.user.role !== ROLES.enumerator) {
+      logger.warn('auth.forbidden', { action: name, userId: state.user.id });
+      toast('Only an enumerator can update their flagged surveys.');
       return false;
     }
     const supervisorOnly = isForm ? name === 'add-user' : SUPERVISOR_ACTIONS.has(name);
@@ -1283,7 +1456,10 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       win.addEventListener('offline', render);
       state.user = auth.currentUser();
       state.screen = landingScreen();
-      if (state.user) await refreshDashboard();
+      if (state.user) {
+        await ensureDashboardDemoData();
+        await refreshDashboard();
+      }
       render();
     },
   };

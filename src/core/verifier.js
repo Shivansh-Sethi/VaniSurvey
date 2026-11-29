@@ -14,28 +14,44 @@ const MAX_ROUNDS = 2;
 export function checkRecord(record, template) {
   const missing = [];
   const low = [];
+  const flagged = new Set();
   const issues = [];
+  const flagFields = (...keys) => keys.forEach((key) => {
+    const field = template.fields.find((item) => item.key === key);
+    if (field) flagged.add(field);
+  });
   for (const f of activeFields(template, record.values)) {
     const v = record.values[f.key];
     if (isEmpty(v)) {
       missing.push(f);
       continue;
     }
-    if ((record.meta[f.key]?.confidence ?? 1) < LOW_CONFIDENCE) low.push(f);
+    const meta = record.meta?.[f.key];
+    if ((meta?.confidence ?? 1) < LOW_CONFIDENCE) {
+      low.push(f);
+      flagged.add(f);
+    }
+    if (meta?.needsTranslation) flagged.add(f);
     if (f.constraint) {
-      if (!passesConstraint(template, f, v, record.values)) issues.push(`${f.label}: ${f.constraintMessage || `answer ${v} breaks the form rule`}.`);
+      if (!passesConstraint(template, f, v, record.values)) {
+        issues.push(`${f.label}: ${f.constraintMessage || `answer ${v} breaks the form rule`}.`);
+        flagged.add(f);
+      }
     } else if (f.type === 'number' && (v < f.min || v > f.max)) {
       issues.push(`${f.label} = ${v} looks out of range (${f.min}–${f.max}).`);
+      flagged.add(f);
     }
   }
   const v = record.values;
   if (v.primary_occupation === 'Unemployed' && v.monthly_income_bracket === '> ₹25,000') {
     issues.push('Unemployed but income > ₹25,000 - please confirm.');
+    flagFields('primary_occupation', 'monthly_income_bracket');
   }
   if (v.pregnancy_status && v.pregnancy_status !== 'Pregnant' && v.months_pregnant > 0) {
     issues.push('Months pregnant given but status is not Pregnant - please confirm.');
+    flagFields('pregnancy_status', 'months_pregnant');
   }
-  return { missing, low, issues };
+  return { missing, low, flagged: [...flagged], issues };
 }
 
 /** Checks an agent/extractor response: optional `issues` array and `values` keyed only by template field keys. */

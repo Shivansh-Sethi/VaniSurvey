@@ -1,6 +1,7 @@
 
 import { getTemplate } from '../config/templates.js';
 import { STORES } from './db.js';
+import { SYNC_STATUS } from './records.js';
 import { AUDIT_TYPES, appendAudit, auditEntry } from '../core/audit.js';
 import { TransportError } from '../lib/errors.js';
 import { isEmpty } from '../lib/html.js';
@@ -34,7 +35,7 @@ export function resolveConflict(local, server) {
  */
 export function createSimulatedTransport({ store, random = Math.random, latencyMs = 400, conflictRate = 0.2, failureRate = 0.6, clock = Date.now } = {}) {
   const accept = async (record) => {
-    if (store) await store.put(STORES.server, { ...record, server_received_at: clock() });
+    if (store) await store.put(STORES.server, { ...record, sync_status: SYNC_STATUS.synced, server_received_at: clock() });
     return { status: 'ok' };
   };
   return {

@@ -7,6 +7,7 @@ import { icon, templateIcon } from './icons.js';
 import { renderAuditTimeline, statusChip } from './components.js';
 import { renderShell } from './views.js';
 import { renderSupervisorTabs } from './admin-views.js';
+import { SYNC_STATUS } from '../data/records.js';
 
 const DAY_OPTIONS = [7, 14, 30];
 const pct = (x) => (x == null || x === undefined ? '—' : `${Math.round(x * 100)}%`);
@@ -82,7 +83,10 @@ function enumeratorTable(rows) {
 
 function flaggedTable(rows) {
   if (!rows.length) return `<div class="empty-state">${icon('check', 18)}<div>No households need review in this period</div></div>`;
-  return `<table class="tbl"><thead><tr><th>Record</th><th>Enumerator</th><th>Survey</th><th>Why</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.enumerator)}</td><td>${esc(r.template)}</td><td><div class="chips-col">${r.flags.map(statusChip).join('')}</div></td><td class="num"><button class="btn ghost sm" data-action="sup-record" data-id="${esc(r.id)}">View</button></td></tr>`).join('')}</tbody></table>`;
+  return `<table class="tbl flagged-table"><thead><tr><th>Record</th><th>Enumerator</th><th>Survey</th><th>Why</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr>
+    <td data-label="Record"><code>${esc(r.id)}</code>${r.demo ? '<small class="src-tag">sample</small>' : ''}</td><td data-label="Enumerator">${esc(r.enumerator)}</td><td data-label="Survey">${esc(r.template)}</td>
+    <td data-label="Why"><div class="chips-col">${r.flags.map(statusChip).join('')}</div></td>
+    <td class="num" data-label="Action"><button class="btn ghost sm" data-action="sup-record" data-id="${esc(r.id)}">View</button></td></tr>`).join('')}</tbody></table>`;
 }
 
 export function renderSupervisor(vm) {
@@ -92,6 +96,8 @@ export function renderSupervisor(vm) {
   const tabs = renderSupervisorTabs(vm.screen);
   if (sup.loading && !rep) {
     body = `${filtersRow(vm)}<div class="card"><div class="small">Loading synced surveys...</div></div>`;
+  } else if (sup.error) {
+    body = `${filtersRow(vm)}<div class="msg warn" role="alert">${icon('alert', 18)}<div>${esc(sup.error)}</div></div>`;
   } else if (!rep || (!sup.hasDemo && !rep.filters.enumerators.length)) {
     body = `${filtersRow(vm)}<div class="card empty-state">${icon('inbox', 40)}<div>No synced surveys yet</div>
       <div class="small">Surveys appear here after they sync. For a walkthrough, load clearly-marked demo data.</div>
@@ -130,6 +136,46 @@ export function renderSupervisor(vm) {
   body = tabs + body;
   const sub = `Synced households · data quality and audit${sup.hasDemo ? ' · includes demo data (IDs starting DEMO-)' : ''}`;
   return renderShell(vm, { title: 'Supervisor dashboard', sub, body });
+}
+
+export function renderSupervisorFlagged(vm) {
+  const rep = vm.supervisor.report;
+  const rows = rep?.flagged || [];
+  const content = vm.supervisor.error
+    ? `<div class="msg warn" role="alert">${icon('alert', 18)}<div>${esc(vm.supervisor.error)}</div></div>`
+    : vm.supervisor.loading && !rep
+    ? '<div class="small">Loading flagged surveys...</div>'
+    : flaggedTable(rows);
+  const body = `${filtersRow(vm)}
+    <div class="card"><div class="card-head"><h2>Flagged surveys</h2><span class="small">${rows.length} for review</span></div>${content}</div>`;
+  return renderShell(vm, { title: 'Flagged items', sub: 'Synced surveys that need a supervisor review', body });
+}
+
+export function renderEnumeratorFlagged(vm) {
+  const flagged = vm.enumeratorFlagged;
+  const rows = flagged.items.map((r) => {
+    const updated = r.completedAt ? new Date(r.completedAt).toLocaleDateString() : 'Previously submitted';
+    const action = r.localStatus === SYNC_STATUS.queued
+      ? '<span class="badge b-queued">Update queued</span>'
+      : `<button class="btn pri sm" data-action="enum-update-flagged" data-id="${esc(r.id)}">${r.localStatus === SYNC_STATUS.draft ? 'Resume update' : 'Update answers'}</button>`;
+    return `<article class="card draft-card flagged-enumerator-card">
+      <div class="draft-card-main"><span class="tpl-ic">${icon('alert', 20)}</span>
+        <div class="draft-card-info"><b>${esc(r.id)}${r.demo ? ' <span class="src-tag">sample</span>' : ''}</b><span>${esc(r.template)}</span><small>Submitted ${esc(updated)}</small></div></div>
+      <div class="chips-col">${r.flags.map(statusChip).join('')}</div>
+      <div class="flagged-enumerator-action">${action}</div>
+    </article>`;
+  }).join('');
+  const content = flagged.error
+    ? `<div class="msg warn" role="alert">${icon('alert', 18)}<div>${esc(flagged.error)}</div></div>`
+    : flagged.loading && !flagged.items.length
+      ? '<div class="small">Loading your flagged surveys...</div>'
+      : rows
+        ? `<div class="draft-list">${rows}</div>`
+        : `<div class="empty-state">${icon('check', 30)}<div>No flagged surveys to update</div><small>Surveys you submitted that need corrections will appear here.</small></div>`;
+  const body = `<div class="card"><div class="card-head"><h2>Your flagged surveys</h2><span class="small">${flagged.items.length} to update</span></div>
+    <p class="small">Your flagged surveys and shared sample items appear here. Updating one keeps its existing record ID and audit history.</p>
+    ${content}</div>`;
+  return renderShell(vm, { title: 'Flagged items', sub: 'Review and update your submitted surveys', body });
 }
 
 export function renderSupervisorRecord(vm) {

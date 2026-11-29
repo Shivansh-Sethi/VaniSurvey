@@ -6,6 +6,7 @@ export const AUDIT_TYPES = Object.freeze({
   extracted: 'extracted',
   completed: 'completed',
   submitted: 'submitted',
+  correctionStarted: 'correction_started',
   conflictResolved: 'conflict_resolved',
 });
 
@@ -95,6 +96,7 @@ const TYPE_LABELS = {
   extracted: 'Answers extracted from conversation',
   completed: 'Household completed',
   submitted: 'Sent to server',
+  correction_started: 'Returned for correction',
   conflict_resolved: 'Sync conflict resolved',
 };
 const SOURCE_LABELS = { voice: 'voice', typed: 'typed', 're-spoken': 're-spoken', llm: 'LLM verifier', local: 'on-device verifier', server: 'server', rule: 'form rule' };
