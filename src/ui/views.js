@@ -1,11 +1,12 @@
 // Generated with qStack
+import { formatDate } from '../core/dates.js';
 import { escapeHtml as esc, isEmpty } from '../lib/html.js';
 import { optionLabels } from '../config/templates.js';
 import { SYNC_STATUS } from '../data/records.js';
 import { icon, templateIcon } from './icons.js';
 import { renderAuditTimeline } from './components.js';
 import { promptFor } from '../config/prompts.js';
-import { activeFields, isFollowUp } from '../core/relevance.js';
+import { activeFields, isFollowUp, missingRequired } from '../core/relevance.js';
 
 /**
  * Pure view functions: (viewModel) -> HTML string. All interactive elements declare
@@ -13,7 +14,6 @@ import { activeFields, isFollowUp } from '../core/relevance.js';
  */
 
 const STEPS = ['capture', 'verify', 'submit'];
-const LANGUAGE_OPTIONS = [['hi-IN', 'हिंदी - Hinglish'], ['en-IN', 'English'], ['mr-IN', 'मराठी'], ['bho-IN', 'भोजपुरी']]; /* [cut off / unclear] */
 
 export function badge(status) {
   const cls = status === SYNC_STATUS.synced ? 'b-synced' : status === SYNC_STATUS.queued ? 'b-queued' : 'b-draft';
@@ -24,7 +24,8 @@ export function badge(status) {
 export function confidenceBadge(meta) {
   if (!meta) return '';
   const cls = meta.confidence >= 0.85 ? 'c-hi' : meta.confidence >= 0.7 ? 'c-mid' : 'c-lo';
-  const label = meta.source === 'typed' ? 'Edited' : meta.source === 're-spoken' ? 'Re-spoken' : `${Math.round(meta.confidence * 100)}%`;
+  const label = meta.needsTranslation ? 'Needs review: not in English' : meta.converted ? 'In English'
+    : meta.source === 'typed' ? 'Edited' : meta.source === 're-spoken' ? 'Re-spoken' : `${Math.round(meta.confidence * 100)}%`;
   return `<span class="conf ${cls}">${esc(label)}${meta.corrected ? ' · fixed' : ''}</span>`;
 }
 
@@ -69,16 +70,28 @@ export function renderShell(vm, { title, sub = '', body }) {
 </div></div>`;
 }
 
-function resumeCard(vm) {
-  if (!vm.draft) return '';
-  const answered = Object.values(vm.draft.values).filter((v) => !isEmpty(v)).length;
-  const total = activeFields(vm.draftTemplate, vm.draft.values).length;
-  const progress = total ? Math.round((answered / total) * 100) : 0;
-  return `<div class="card resume"><div class="r-main"><span class="tag">Unfinished</span>
-    <h2 style="margin-top:8px">Resume last draft · <span class="mono">${esc(vm.draft.record_id)}</span></h2>
-    <div class="small">${esc(vm.draftTemplate.name)} · ${answered}/${total} answered</div>
-    <div class="prog-wrap"><span class="prog-bar" style="width:${progress}%"></span></div></div>
-    <button class="btn pri" data-action="resume">Resume ${icon('arrow', 18)}</button></div>`;
+function draftItem(vm, draft) {
+  const t = vm.templateOf(draft.survey_template_id);
+  const [ic, fg, bg] = templateIcon(t.id);
+  const asked = activeFields(t, draft.values);
+  const answered = asked.filter((f) => !isEmpty(draft.values[f.key])).length;
+  const progress = asked.length ? Math.round((answered / asked.length) * 100) : 0;
+  const who = draft.values[t.fields[0].key]; // the first question names the respondent, as in today's table
+  const saved = draft.updated_at
+    ? new Date(draft.updated_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  return `<li class="resume-item">
+    <span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 18)}</span>
+    <div class="draft-info"><b><span class="mono">${esc(draft.record_id)}</span>${isEmpty(who) ? '' : ` · ${esc(who)}`}</b>
+      <small>${esc(t.name)}</small>
+      <small>${answered}/${asked.length} answered${saved ? ` · saved ${esc(saved)}` : ''}</small>
+      <div class="prog-wrap" aria-hidden="true"><span class="prog-bar" style="width:${progress}%"></span></div></div>
+    <button class="btn pri sm" data-action="resume" data-id="${esc(draft.record_id)}" aria-label="Resume ${esc(draft.record_id)}">Resume ${icon('arrow', 15)}</button></li>`;
+}
+
+function draftsCard(vm) {
+  if (!vm.drafts.length) return '';
+  return `<div class="card drafts"><div class="card-head"><h2>Your drafts (${vm.drafts.length})</h2><span class="tag">Unfinished</span></div>
+    <ul class="resume-list">${vm.drafts.map((d) => draftItem(vm, d)).join('')}</ul></div>`;
 }
 
 function todayTable(vm) {
@@ -121,8 +134,8 @@ export function renderHome(vm) {
       ${stat(synced, 'Synced', 'check', '#1d4ed8', '#dbeafe')}
       ${stat(vm.draftCount, 'Drafts on device', 'save', '#6d28d9', '#ede9fe')}
     </div>
-    <div class="grid home-grid ${vm.draft ? 'has-draft' : 'no-draft'}">
-      <div class="col">${resumeCard(vm)}
+    <div class="grid home-grid ${vm.drafts.length ? 'has-draft' : 'no-draft'}">
+      <div class="col">${draftsCard(vm)}
         <div class="card"><div class="card-head"><h2>Today's surveys</h2>
           <button class="btn ghost sm" data-action="sync-all" ${vm.syncing ? 'disabled' : ''}>${icon('sync', 15)} ${vm.syncing ? 'Syncing...' : 'Sync all now'}</button></div>
           ${todayTable(vm)}</div>
@@ -143,8 +156,8 @@ export function renderHome(vm) {
           <select id="adapter" data-input="adapter" class="option">
             <option value="auto" ${s.adapter === 'auto' ? 'selected' : ''}>Auto (best available)</option>${adapters}
           </select>
-          ${isSupervisor ? `<label class="lbl" for="llm" style="margin-top:14px">Verification LLM endpoint (optional, HTTPS)</label>
-            <input id="llm" data-input="llm" type="url" placeholder="Blank = on-device verifier" value="${esc(s.llmEndpoint)}" />` : ''}
+          ${isSupervisor ? `<label class="lbl" for="llm" style="margin-top:14px">Extraction endpoint (optional override, HTTPS)</label>
+            <input id="llm" data-input="llm" type="url" placeholder="Blank = this server's /api/extract" value="${esc(s.llmEndpoint)}" />` : ''}
           <div class="small" style="margin-top:10px">Drafts stay on this device until they sync.</div>
         </details>
       </div>
@@ -205,14 +218,10 @@ export function renderCapture(vm) {
   const rec = vm.record;
   if (!rec.consent) return renderConsent(vm);
   const voiceOff = rec.consent === 'none';
-  const langs = LANGUAGE_OPTIONS
-    .map(([v, l]) => `<button data-action="set-lang" data-lang="${v}" class="${vm.settings.lang === v ? 'on' : ''}" aria-pressed="${vm.settings.lang === v}">${esc(l)}</button>`)
-    .join('');
   const samples = vm.samples.map((s, i) => `<button data-action="sample" data-index="${i}">${esc(s.label)}</button>`).join('');
   const micLabel = vm.recording ? 'Recording, click to stop' : voiceOff ? 'Voice off · type the conversation' : 'Click to record the conversation';
   const body = `<div class="grid cap-grid">
     <div class="col sticky"><div class="card mic-card">
-      <div class="lang-seg" role="group" aria-label="Speech language">${langs}</div>
       <div class="mic-wrap ${vm.recording || vm.simulating ? 'rec' : ''}"><span class="ring r1"></span><span class="ring r2"></span>
         <button class="mic ${vm.recording ? 'rec' : ''}" data-action="mic" ${voiceOff ? 'disabled' : ''} aria-pressed="${vm.recording}" aria-label="${vm.recording ? 'Stop recording' : 'Start recording'}">
           ${icon(vm.recording ? 'stop' : 'mic', 36)}</button></div>
@@ -235,14 +244,19 @@ export function renderCapture(vm) {
   return renderShell(vm, { title: 'Record conversation', sub: `${rec.record_id} · ${vm.template.name}`, body });
 }
 
-export function renderFieldInput(field, value) {
+export function renderFieldInput(field, value, held) {
   if (field.type === 'enum' || field.type === 'amount') {
     return `<div class="opts" role="group" aria-label="${esc(field.label)}">${optionLabels(field)
       .map((o) => `<button class="opt ${o === value ? 'on' : ''}" data-action="opt" data-key="${esc(field.key)}" data-value="${esc(o)}" aria-pressed="${o === value}">${esc(o)}</button>`)
       .join('')}</div>`;
   }
   const common = `id="f_${esc(field.key)}" data-input="field" data-key="${esc(field.key)}" value="${esc(value)}" aria-label="${esc(field.label)}"`;
-  if (field.type === 'number') return `<input ${common} type="number" min="${esc(field.min)}" max="${esc(field.max)}" placeholder="Enter number" />`;
+  // A free-text box: a date input can't receive dictated text.
+  if (field.type === 'date') {
+    return `<input id="f_${esc(field.key)}" data-input="field" data-key="${esc(field.key)}" value="${esc(held ?? formatDate(value))}" aria-label="${esc(field.label)}" type="text" maxlength="100" autocomplete="off" placeholder="DD/MM/YYYY, or tap the mic and say it" />`;
+  }
+  // type="text": a number input would silently discard dictated words before they can be converted.
+  if (field.type === 'number') return `<input ${common} type="text" inputmode="numeric" maxlength="100" placeholder="Enter number" />`;
   return `<input ${common} maxlength="300" placeholder="Type or use mic" />`;
 }
 
@@ -254,13 +268,13 @@ export function renderVerify(vm) {
     const prompt = promptFor(f, vm.settings.lang);
     return `<article class="card field ${isEmpty(val) ? 'empty' : ''}" aria-labelledby="field_${esc(f.key)}">
       <div class="f-top"><span class="f-num">${i + 1}</span>
-        <div class="f-lbl"><b id="field_${esc(f.key)}">${esc(f.label)}</b><small>${esc(f.hi)}</small>${isFollowUp(f) ? `<span class="followup-tag" title="Shown because of an earlier answer">Follow-up</span>` : ''}</div>
+        <div class="f-lbl"><b id="field_${esc(f.key)}">${esc(f.label)}</b><small>${esc(f.hi)}</small>${f.required ? '<span class="required-tag">Required</span>' : ''}${isFollowUp(f) ? `<span class="followup-tag" title="Shown because of an earlier answer">Follow-up</span>` : ''}</div>
         <div class="field-tools">${confidenceBadge(rec.meta[f.key])}
           ${vm.ttsAvailable ? speakButton(f.key, f.label, vm.speakingKey, 'field-speak') : ''}
           <button class="fmic ${meta ? 'rec' : ''}" data-action="field-mic" data-key="${esc(f.key)}" aria-label="Re-speak ${esc(f.label)}" title="Re-speak this answer">${icon(meta ? 'stop' : 'mic', 17)}</button>
         </div></div>
       <div class="f-ask" lang="${esc(prompt.lang)}">${esc(prompt.text)}</div>
-      ${renderFieldInput(f, val)}</article>`;
+      ${f.type === 'date' ? renderFieldInput(f, val, vm.heldAnswers?.[f.key]) : renderFieldInput(f, vm.heldAnswers?.[f.key] ?? val)}</article>`;
   }).join('');
   const body = `<div class="grid ver-grid">
     <div class="fields">${fields}</div>
@@ -292,18 +306,22 @@ export function renderSubmit(vm) {
     return renderShell(vm, { title: 'Household complete', sub: `${rec.record_id} · ${t.name}`, body });
   }
   const rows = asked
-    .map((f) => `<div class="sum-row"><span>${esc(f.label)}</span><b class="${isEmpty(rec.values[f.key]) ? 'mut' : ''}">${isEmpty(rec.values[f.key]) ? 'Not answered' : esc(rec.values[f.key])}</b></div>`)
+    .map((f) => `<div class="sum-row"><span>${esc(f.label)}${f.required && isEmpty(rec.values[f.key]) ? ' <span class="required-tag">Required</span>' : ''}</span><b class="${isEmpty(rec.values[f.key]) ? 'mut' : ''}">${isEmpty(rec.values[f.key]) ? 'Not answered' : esc(f.type === 'date' ? formatDate(rec.values[f.key]) : rec.values[f.key])}</b></div>`)
     .join('');
-  const status = missing.length
-    ? message({ kind: 'warn', en: `${missing.length} question(s) still empty: ${missing.map((f) => f.label).join(', ')}. You can still complete.`, hi: 'कुछ सवाल अभी खाली हैं' })
-    : message({ kind: 'ok', en: 'All answers ready to submit.', hi: 'सभी जवाब तैयार हैं' });
+  const blocking = missingRequired(t, rec.values);
+  let status = message({ kind: 'ok', en: 'All answers ready to submit.', hi: 'सभी जवाब तैयार हैं' });
+  if (blocking.length) {
+    status = message({ kind: 'warn', en: `Answer all required questions to submit. ${blocking.length} missing: ${blocking.map((f) => f.label).join(', ')}.`, hi: 'सभी ज़रूरी सवालों के जवाब दें' });
+  } else if (missing.length) {
+    status = message({ kind: 'warn', en: `${missing.length} optional question(s) still empty: ${missing.map((f) => f.label).join(', ')}. You can still complete.`, hi: 'कुछ सवाल अभी खाली हैं' });
+  }
   const body = `<div class="grid sub-grid">
     <div class="card"><div class="card-head"><h2>Answers</h2><span class="small">${asked.length - missing.length}/${asked.length} answered</span></div>${rows}</div>
     <div class="col sticky">
       <div class="card"><h2>Complete household</h2>
         ${status}
         <div class="small" style="margin-bottom:14px">${vm.online ? 'You are online: the survey will sync right away and the local copy will be cleared.' : 'You are offline: the survey goes to the offline queue and syncs when the network returns.'}</div>
-        <div class="submit-actions"><button class="btn pri" data-action="complete" ${vm.submitting ? 'disabled' : ''}>${icon('check', 20)} ${vm.online ? 'Complete & sync' : 'Complete (queue offline)'}</button>
+        <div class="submit-actions"><button class="btn pri" data-action="complete" ${vm.submitting || blocking.length ? 'disabled' : ''}>${icon('check', 20)} ${vm.online ? 'Complete & sync' : 'Complete (queue offline)'}</button>
           <button class="btn ghost" data-action="to-verify">${icon('back', 18)} Edit answers</button></div>
       </div>
       <div class="card"><div class="card-head"><h2>Change history</h2><span class="small">${(rec.audit || []).length} entries</span></div>${renderAuditTimeline(rec.audit, t, { limit: 8 })}</div>

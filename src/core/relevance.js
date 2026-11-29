@@ -45,6 +45,11 @@ export function activeFields(template, values = {}) {
   return out;
 }
 
+/** Required questions still unanswered. Questions hidden by an earlier answer are never required. */
+export function missingRequired(template, values = {}) {
+  return activeFields(template, values).filter((f) => f.required && (values[f.key] === undefined || values[f.key] === null || String(values[f.key]).trim() === ''));
+}
+
 /** Removes answers to questions that are no longer relevant (XLSForm semantics on submit). Pure. */
 export function pruneIrrelevant(template, values = {}) {
   const active = new Set(activeFields(template, values).map((f) => f.key));

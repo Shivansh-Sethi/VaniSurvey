@@ -1,6 +1,6 @@
 
-import { createServer as createHttpServer } from 'node:http';
-import { createServer as createHttpsServer } from 'node:https';
+import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -11,6 +11,10 @@ import { fileURLToPath } from 'node:url';
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const CERT_DIR = join(ROOT, '.cert');
 const PUBLIC_PATHS = ['index.html', 'sw.js', 'styles', 'src'];
+// Sarvam extraction service (backend/); /api/* and /health are proxied to it so the browser stays same-origin.
+const BACKEND_URL = process.env.BACKEND_URL || 'http://127.0.0.1:8000';
+const PROXY_MAX_BODY = 64 * 1024;
+const PROXY_TIMEOUT_MS = 60000;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -75,11 +79,61 @@ export function resolvePublicFile(urlPath) {
   return PUBLIC_PATHS.includes(top) ? full : null;
 }
 
+/** True for paths forwarded to the Sarvam backend rather than served from disk. */
+export function isBackendPath(urlPath) {
+  const path = (urlPath || '/').split('?')[0];
+  return path === '/health' || path.startsWith('/api/');
+}
+
+/** Forwards a request to BACKEND_URL with a body cap and timeout; answers 502 JSON when the backend is down. */
+function proxyToBackend(req, res) {
+  const fail = (status, detail) => {
+    if (res.headersSent) return res.destroy();
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...SECURITY_HEADERS });
+    res.end(JSON.stringify({ detail }));
+  };
+  if (!['GET', 'POST'].includes(req.method)) return fail(405, 'Method Not Allowed');
+  const declared = Number(req.headers['content-length'] || 0);
+  if (declared > PROXY_MAX_BODY) return fail(413, 'Request too large');
+
+  const target = new URL(req.url, BACKEND_URL);
+  const upstream = (target.protocol === 'https:' ? httpsRequest : httpRequest)(target, {
+    method: req.method,
+    headers: { 'content-type': req.headers['content-type'] || 'application/json', accept: 'application/json' },
+    timeout: PROXY_TIMEOUT_MS,
+  }, (up) => {
+    res.writeHead(up.statusCode || 502, {
+      'Content-Type': up.headers['content-type'] || 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...SECURITY_HEADERS,
+    });
+    up.pipe(res);
+  });
+  upstream.on('timeout', () => upstream.destroy(new Error('backend timeout')));
+  upstream.on('error', (err) => {
+    console.error(JSON.stringify({ level: 'error', event: 'serve.proxy_failed', path: req.url, error: err.message }));
+    fail(502, 'Extraction service unavailable');
+  });
+
+  let size = 0;
+  req.on('data', (chunk) => {
+    size += chunk.length;
+    if (size > PROXY_MAX_BODY) {
+      upstream.destroy();
+      req.destroy();
+      return;
+    }
+    upstream.write(chunk);
+  });
+  req.on('end', () => upstream.end());
+}
+
 async function handleRequest(req, res) {
   const send = (status, body, type = 'text/plain; charset=utf-8') => {
     res.writeHead(status, { 'Content-Type': type, ...SECURITY_HEADERS });
     res.end(body);
   };
+  if (isBackendPath(req.url)) return proxyToBackend(req, res);
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Method Not Allowed');
   const file = resolvePublicFile(req.url || '/');
   if (!file) return send(404, 'Not Found');

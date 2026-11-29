@@ -43,7 +43,7 @@ export const PROMPTS = Object.freeze({
  * @returns {{ text: string, lang: 'hi-IN' | 'en-IN' }}
  */
 export function promptFor(field, uiLang) {
-  const p = field.key && PROMPTS[field.key];
+  const p = field.ask || (field.key && PROMPTS[field.key]);
   if (!p) return { text: field.label, lang: "en-IN" };
   return uiLang === "en-IN" ? { text: p.en, lang: "en-IN" } : { text: p.hi, lang: "hi-IN" };
 }

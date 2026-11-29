@@ -1,0 +1,119 @@
+{
+  "form_id": "census_test_v1",
+  "title": "Census Enumeration Form (test)",
+  "fields": [
+    {"id": "house_number", "section": "household", "label": "House number", "type": "text", "required": true,
+     "aliases": ["door number", "house no", "मकान नंबर", "घर का नंबर"], "max_length": 30},
+    {"id": "household_size", "section": "household", "label": "Number of members in household", "type": "number", "required": true,
+     "aliases": ["family members", "household members", "total members", "घर में कितने लोग", "परिवार के सदस्य"], "min": 1, "max": 50, "unit": "count"},
+    {"id": "drinking_water_source", "section": "household", "label": "Main source of drinking water", "type": "select", "required": true,
+     "aliases": ["water source", "drinking water", "पानी का स्रोत", "पीने का पानी"],
+     "options": [
+       {"value": "tap_treated", "label": "Tap water from treated source", "aliases": ["treated tap", "municipal tap", "नल का पानी", "सरकारी नल"]},
+       {"value": "tap_untreated", "label": "Tap water from untreated source", "aliases": ["untreated tap", "बिना शुद्ध नल का पानी"]},
+       {"value": "handpump", "label": "Handpump", "aliases": ["hand pump", "borewell hand pump", "हैंडपंप", "हैण्डपम्प"]},
+       {"value": "well", "label": "Well", "aliases": ["covered well", "uncovered well", "कुआं", "कुआँ"]},
+       {"value": "tubewell", "label": "Tubewell or borehole", "aliases": ["tube well", "borehole", "borewell", "ट्यूबवेल", "बोरवेल"]},
+       {"value": "other", "label": "Other", "aliases": ["अन्य", "कुछ और"]}
+     ]},
+    {"id": "electricity", "section": "household", "label": "Is electricity the main source of lighting", "type": "boolean", "required": false,
+     "aliases": ["electricity", "has electricity", "बिजली", "बिजली है क्या"]},
+    {"id": "toilet_access", "section": "household", "label": "Toilet facility", "type": "select", "required": false,
+     "aliases": ["latrine", "toilet", "शौचालय", "टॉयलेट"],
+     "options": [
+       {"value": "own_latrine", "label": "Own latrine within premises", "aliases": ["own toilet", "private toilet", "अपना शौचालय", "निजी शौचालय"]},
+       {"value": "public_latrine", "label": "Public latrine", "aliases": ["community toilet", "public toilet", "सार्वजनिक शौचालय", "सामुदायिक शौचालय"]},
+       {"value": "open", "label": "Open defecation", "aliases": ["no toilet", "open", "खुले में शौच", "शौचालय नहीं है"]}
+     ]},
+    {"id": "mobile_phone", "section": "household", "label": "Household has mobile phone", "type": "boolean", "required": false,
+     "aliases": ["mobile", "phone", "मोबाइल", "फोन है क्या"]},
+
+    {"id": "name", "section": "person", "label": "Name", "type": "text", "required": true,
+     "aliases": ["full name", "person name", "नाम", "पूरा नाम"], "max_length": 80, "titlecase": true},
+    {"id": "relationship_to_head", "section": "person", "label": "Relationship to head of household", "type": "select", "required": true,
+     "aliases": ["relation", "relation with head", "relationship", "मुखिया से संबंध", "रिश्ता"],
+     "options": [
+       {"value": "head", "label": "Head", "aliases": ["self", "head of household", "मुखिया", "खुद"]},
+       {"value": "spouse", "label": "Spouse", "aliases": ["wife", "husband", "पति", "पत्नी", "जीवनसाथी"]},
+       {"value": "son", "label": "Son", "aliases": ["बेटा", "पुत्र"]},
+       {"value": "daughter", "label": "Daughter", "aliases": ["बेटी", "पुत्री"]},
+       {"value": "parent", "label": "Parent", "aliases": ["father", "mother", "पिता", "माता", "मां", "बाप"]},
+       {"value": "other_relative", "label": "Other relative", "aliases": ["relative", "brother", "sister", "grandchild", "भाई", "बहन", "रिश्तेदार"]},
+       {"value": "non_relative", "label": "Not related", "aliases": ["non relative", "tenant", "servant", "रिश्तेदार नहीं", "किरायेदार", "नौकर"]}
+     ]},
+    {"id": "sex", "section": "person", "label": "Sex", "type": "select", "required": true,
+     "aliases": ["gender", "लिंग", "जेंडर"],
+     "options": [
+       {"value": "male", "label": "Male", "aliases": ["m", "man", "boy", "पुरुष", "आदमी", "लड़का"]},
+       {"value": "female", "label": "Female", "aliases": ["f", "woman", "girl", "महिला", "औरत", "लड़की"]},
+       {"value": "third_gender", "label": "Third gender", "aliases": ["transgender", "other", "किन्नर", "तीसरा लिंग"]}
+     ]},
+    {"id": "date_of_birth", "section": "person", "label": "Date of birth", "type": "date", "required": false,
+     "aliases": ["dob", "birth date", "born on", "जन्म तिथि", "जन्मदिन"], "format": "YYYY-MM-DD"},
+    {"id": "age", "section": "person", "label": "Age in completed years", "type": "number", "required": true,
+     "aliases": ["age in years", "उम्र", "आयु"], "min": 0, "max": 120, "integer": true, "unit": "years"},
+    {"id": "marital_status", "section": "person", "label": "Marital status", "type": "select", "required": true,
+     "aliases": ["marital", "वैवाहिक स्थिति", "शादी की स्थिति"],
+     "options": [
+       {"value": "never_married", "label": "Never married", "aliases": ["unmarried", "single", "अविवाहित", "कुंवारा", "कुंवारी"]},
+       {"value": "married", "label": "Married", "aliases": ["विवाहित", "शादीशुदा"]},
+       {"value": "widowed", "label": "Widowed", "aliases": ["widow", "widower", "विधवा", "विधुर"]},
+       {"value": "divorced", "label": "Divorced", "aliases": ["तलाकशुदा", "तलाक"]},
+       {"value": "separated", "label": "Separated", "aliases": ["अलग रहते हैं", "अलगाव"]}
+     ]},
+    {"id": "religion", "section": "person", "label": "Religion", "type": "select", "required": true,
+     "aliases": ["धर्म"],
+     "options": [
+       {"value": "hindu", "label": "Hindu", "aliases": ["hinduism", "हिंदू", "हिन्दू"]},
+       {"value": "muslim", "label": "Muslim", "aliases": ["islam", "मुस्लिम", "इस्लाम"]},
+       {"value": "christian", "label": "Christian", "aliases": ["christianity", "ईसाई", "क्रिश्चियन"]},
+       {"value": "sikh", "label": "Sikh", "aliases": ["sikhism", "सिख"]},
+       {"value": "buddhist", "label": "Buddhist", "aliases": ["buddhism", "बौद्ध"]},
+       {"value": "jain", "label": "Jain", "aliases": ["jainism", "जैन"]},
+       {"value": "other", "label": "Other religion", "aliases": ["अन्य धर्म"]},
+       {"value": "none", "label": "No religion", "aliases": ["not stated", "atheist", "कोई धर्म नहीं", "नास्तिक"]}
+     ]},
+    {"id": "social_category", "section": "person", "label": "Social category", "type": "select", "required": true,
+     "aliases": ["caste category", "category", "सामाजिक श्रेणी", "जाति श्रेणी"],
+     "options": [
+       {"value": "sc", "label": "Scheduled Caste", "aliases": ["scheduled caste", "अनुसूचित जाति", "एससी"]},
+       {"value": "st", "label": "Scheduled Tribe", "aliases": ["scheduled tribe", "अनुसूचित जनजाति", "एसटी"]},
+       {"value": "other", "label": "Other", "aliases": ["general", "obc", "सामान्य", "अन्य पिछड़ा वर्ग"]}
+     ]},
+    {"id": "mother_tongue", "section": "person", "label": "Mother tongue", "type": "text", "required": false,
+     "aliases": ["language", "first language", "मातृभाषा", "भाषा"], "max_length": 40, "titlecase": true, "translate": true},
+    {"id": "literate", "section": "person", "label": "Can read and write", "type": "boolean", "required": true,
+     "aliases": ["literacy", "is literate", "साक्षर", "पढ़ना लिखना जानते हैं"]},
+    {"id": "highest_education", "section": "person", "label": "Highest education level", "type": "select", "required": false,
+     "aliases": ["education", "qualification", "शिक्षा", "योग्यता"],
+     "options": [
+       {"value": "below_primary", "label": "Below primary", "aliases": ["no schooling", "illiterate", "प्राथमिक से कम", "अशिक्षित"]},
+       {"value": "primary", "label": "Primary", "aliases": ["प्राथमिक"]},
+       {"value": "middle", "label": "Middle", "aliases": ["मध्यम", "मिडल"]},
+       {"value": "secondary", "label": "Secondary", "aliases": ["matric", "10th", "tenth", "दसवीं", "माध्यमिक"]},
+       {"value": "higher_secondary", "label": "Higher secondary", "aliases": ["12th", "twelfth", "intermediate", "बारहवीं", "उच्च माध्यमिक"]},
+       {"value": "graduate", "label": "Graduate", "aliases": ["bachelors", "degree", "स्नातक", "ग्रेजुएट"]},
+       {"value": "postgraduate", "label": "Postgraduate", "aliases": ["masters", "post graduate", "स्नातकोत्तर"]}
+     ]},
+    {"id": "work_status", "section": "person", "label": "Work status", "type": "select", "required": true,
+     "aliases": ["employment", "work", "काम", "रोजगार"],
+     "options": [
+       {"value": "main_worker", "label": "Main worker", "aliases": ["full time", "working", "मुख्य कामगार", "पूरे समय काम"]},
+       {"value": "marginal_worker", "label": "Marginal worker", "aliases": ["part time", "seasonal", "सीमांत कामगार", "कभी कभी काम"]},
+       {"value": "non_worker", "label": "Non-worker", "aliases": ["not working", "unemployed", "student", "homemaker", "काम नहीं करता", "बेरोजगार", "गृहिणी"]}
+     ]},
+    {"id": "occupation", "section": "person", "label": "Occupation", "type": "text", "required": false,
+     "aliases": ["job", "profession", "पेशा", "काम धंधा"], "max_length": 80, "titlecase": true, "translate": true},
+    {"id": "disability", "section": "person", "label": "Disability", "type": "select", "required": false,
+     "aliases": ["विकलांगता", "दिव्यांगता"],
+     "options": [
+       {"value": "none", "label": "None", "aliases": ["no disability", "nil", "कोई विकलांगता नहीं"]},
+       {"value": "seeing", "label": "In seeing", "aliases": ["blind", "visual", "दृष्टि", "अंधा"]},
+       {"value": "hearing", "label": "In hearing", "aliases": ["deaf", "सुनने में", "बहरा"]},
+       {"value": "speech", "label": "In speech", "aliases": ["बोलने में", "गूंगा"]},
+       {"value": "movement", "label": "In movement", "aliases": ["locomotor", "चलने में", "शारीरिक"]},
+       {"value": "mental", "label": "Mental or intellectual", "aliases": ["मानसिक", "बौद्धिक"]},
+       {"value": "multiple", "label": "Multiple disability", "aliases": ["बहु विकलांगता", "एक से अधिक विकलांगता"]}
+     ]}
+  ]
+}

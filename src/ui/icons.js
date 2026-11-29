@@ -38,4 +38,5 @@ export const TEMPLATE_ICONS = Object.freeze({
   hh_welfare: ['users', '#0b6e4f', '#e6f4ef'],
   asha_mch: ['heart', '#be185d', '#fce7f3'],
   socio_housing: ['house', '#1d4ed8', '#dbeafe'],
+  census: ['doc', '#6d28d9', '#ede9fe'],
 });

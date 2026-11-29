@@ -120,6 +120,7 @@ function extractAmount(field, t, opts) {
 }
 
 function extractText(field, t, opts, raw) {
+  if (field.nameLike === false && !opts.single) return null; // e.g. a house number: name patterns don't apply
   const show = opts.fromDevanagari ? toDisplay : (x) => x;
   const matches = NAME_PATTERNS.flatMap((re) => collect(raw, re, (m) => titleCase(show(m[1].trim()))));
   const p = pickMention(raw, matches);
@@ -157,7 +158,15 @@ function extractSummary(field, t, opts, raw) {
   return null;
 }
 
+/** Offline, only an explicit YYYY-MM-DD is trusted; spoken dates are left to the server or typed in. */
+function extractDate(field, t, opts) {
+  if (!opts.single) return null; // a bare date in a conversation may not be the one this question asks for
+  const m = t.match(/\b\d{4}-\d{2}-\d{2}\b/);
+  return m && { value: m[0], confidence: CONFIDENCE.weak };
+}
+
 const EXTRACTORS = Object.freeze({
+  date: extractDate,
   number: extractNumber,
   enum: extractEnum,
   amount: extractAmount,

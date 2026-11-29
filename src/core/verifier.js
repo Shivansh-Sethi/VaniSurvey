@@ -38,7 +38,8 @@ export function checkRecord(record, template) {
   return { missing, low, issues };
 }
 
-function isValidAgentResponse(body, template) {
+/** Checks an agent/extractor response: optional `issues` array and `values` keyed only by template field keys. */
+export function isValidAgentResponse(body, template) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return false;
   if (body.issues !== undefined && !Array.isArray(body.issues)) return false;
   if (body.values === undefined) return true;
@@ -88,7 +89,7 @@ export async function verifyWithAgent({ record, template, endpoint, online, fetc
     }
   }
   const missingKeys = activeFields(template, record.values).filter((f) => isEmpty(record.values[f.key])).map((f) => f.key);
-  const values = missingKeys.length ? extractAll(record.transcript, template, { relaxed: true, onlyKeys: missingKeys }) : {};
+  const values = missingKeys.length ? extractAll(record.transcript, template, { relaxed: !template.noGuessing, onlyKeys: missingKeys }) : {};
   return { source: 'local', values, issues: [] };
 }
 

@@ -53,7 +53,7 @@ const NUMBER_WORDS = {
 const FOLDED_NUMBERS = Object.fromEntries(Object.entries(NUMBER_WORDS).map(([k, v]) => [fold(k), v]));
 
 /** Regex source capturing a digit or (folded) number word. */
-export const NUMBER_PATTERN = `(?:\\d{1,3}(?:\\.\\d)?|${Object.keys(FOLDED_NUMBERS).sort((a, b) => b.length - a.length).join('|')})`;
+export const NUMBER_PATTERN = `(\\d{1,3}(?:\\.\\d)?|${Object.keys(FOLDED_NUMBERS).sort((a, b) => b.length - a.length).join('|')})`;
 
 /** Parses a token captured by NUMBER_PATTERN. */
 export function toNumber(token) {
