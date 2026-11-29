@@ -1,0 +1,13 @@
+{
+    "name": "vanisurvey-web",
+    "version": "1.0.0",
+    "description": "Vanisurvey web application",
+    "type": "module",
+    "engines": {
+        "node": ">18.17"
+    },
+    "scripts": {
+        "start": "node scripts/serve.mjs --port 8081",
+        "start:https": "node scripts/serve.mjs --port 8081 --https"
+    }
+}
