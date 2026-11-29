@@ -7,6 +7,7 @@ import { icon, templateIcon } from './icons.js';
 import { renderAuditTimeline } from './components.js';
 import { promptFor } from '../config/prompts.js';
 import { activeFields, isFollowUp, missingRequired } from '../core/relevance.js';
+import { checkRecord } from '../core/verifier.js';
 
 /**
  * Pure view functions: (viewModel) -> HTML string. All interactive elements declare
@@ -85,7 +86,7 @@ function draftItem(vm, draft) {
   return `<li class="resume-item">
     <span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 18)}</span>
     <div class="draft-info"><b><span class="mono">${esc(draft.record_id)}</span>${isEmpty(who) ? '' : ` · ${esc(who)}`}</b>
-      <small>${esc(t.name)}</small>
+      <small>${esc(t.name)}${draft.demo ? ' · sample draft' : ''}</small>
       <small>${answered}/${asked.length} answered${saved ? ` · saved ${esc(saved)}` : ''}</small>
       <div class="prog-wrap" aria-hidden="true"><span class="prog-bar" style="width:${progress}%"></span></div></div>
     <button class="btn pri sm" data-action="resume" data-id="${esc(draft.record_id)}" aria-label="Resume ${esc(draft.record_id)}">Resume ${icon('arrow', 15)}</button></li>`;
@@ -93,7 +94,7 @@ function draftItem(vm, draft) {
 
 function draftsCard(vm) {
   if (!vm.drafts.length) return '';
-  return `<div class="card drafts"><div class="card-head"><h2>Your drafts (${vm.drafts.length})</h2><span class="tag">Unfinished</span></div>
+  return `<div class="card drafts"><div class="card-head"><h2>Draft forms (${vm.drafts.length})</h2><span class="tag">Unfinished</span></div>
     <ul class="resume-list">${vm.drafts.map((d) => draftItem(vm, d)).join('')}</ul></div>`;
 }
 
@@ -181,7 +182,7 @@ export function renderDrafts(vm) {
     const updated = Number.isFinite(draft.updated_at) ? new Date(draft.updated_at).toLocaleString() : 'Saved on this device';
     return `<article class="card draft-card">
       <div class="draft-card-main"><span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 20)}</span>
-        <div class="draft-card-info"><b>${esc(draft.record_id)}</b><span>${esc(t.name)}</span><small>${esc(draft.enumerator_id || 'Unassigned')} · Updated ${esc(updated)}</small></div></div>
+        <div class="draft-card-info"><b>${esc(draft.record_id)}${draft.demo ? ' <span class="src-tag">sample</span>' : ''}</b><span>${esc(t.name)}</span><small>${esc(draft.enumerator_id || 'Unassigned')} · Updated ${esc(updated)}</small></div></div>
       <div class="draft-card-progress"><span>${answered}/${fields.length} answered</span><div class="prog-wrap"><span class="prog-bar" style="width:${progress}%"></span></div></div>
       <button class="btn pri sm" data-action="resume" data-id="${esc(draft.record_id)}">Resume draft ${icon('arrow', 16)}</button>
     </article>`;
@@ -283,25 +284,59 @@ export function renderFieldInput(field, value, held) {
   return `<input ${common} maxlength="300" placeholder="Type or use mic" />`;
 }
 
+function answerSource(record, key) {
+  const source = record.meta?.[key]?.source;
+  if (source) return source;
+  const audit = record.audit || [];
+  for (let i = audit.length - 1; i >= 0; i--) {
+    if (audit[i].type === 'field_changed' && audit[i].field === key) return audit[i].source;
+  }
+  return '';
+}
+
 export function renderVerify(vm) {
   const rec = vm.record;
   const correction = Boolean(rec.correction_started_at);
-  const fields = activeFields(vm.template, rec.values).map((f, i) => {
+  const active = activeFields(vm.template, rec.values);
+  const fieldNumbers = new Map(active.map((field, index) => [field.key, index + 1]));
+  const flaggedKeys = new Set(checkRecord(rec, vm.template).flagged.map((field) => field.key));
+  const flagged = active.filter((field) => flaggedKeys.has(field.key) && !isEmpty(rec.values[field.key]));
+  const unanswered = active.filter((field) => isEmpty(rec.values[field.key]));
+  const autoFilled = active.filter((field) => {
+    const meta = rec.meta?.[field.key];
+    return !isEmpty(rec.values[field.key]) && !flaggedKeys.has(field.key) && !meta?.manual
+      && ['voice', 'llm', 'local'].includes(answerSource(rec, field.key));
+  });
+  const autoFilledKeys = new Set(autoFilled.map((field) => field.key));
+  const otherAnswers = active.filter((field) => !isEmpty(rec.values[field.key])
+    && !flaggedKeys.has(field.key) && !autoFilledKeys.has(field.key));
+  const renderField = (f) => {
     const val = rec.values[f.key];
-    const meta = rec.fieldRecording === f.key;
+    const isRecording = rec.fieldRecording === f.key;
+    const isFlagged = flaggedKeys.has(f.key);
     const prompt = promptFor(f, vm.settings.lang);
-    return `<article class="card field ${isEmpty(val) ? 'empty' : ''}" aria-labelledby="field_${esc(f.key)}">
-      <div class="f-top"><span class="f-num">${i + 1}</span>
-        <div class="f-lbl"><b id="field_${esc(f.key)}">${esc(f.label)}</b><small>${esc(f.hi)}</small>${f.required ? '<span class="required-tag">Required</span>' : ''}${isFollowUp(f) ? `<span class="followup-tag" title="Shown because of an earlier answer">Follow-up</span>` : ''}</div>
-        <div class="field-tools">${confidenceBadge(rec.meta[f.key])}
+    return `<article class="card field ${isEmpty(val) ? 'empty' : ''} ${isFlagged ? 'flagged' : ''}" aria-labelledby="field_${esc(f.key)}">
+      <div class="f-top"><span class="f-num">${fieldNumbers.get(f.key)}</span>
+        <div class="f-lbl"><b id="field_${esc(f.key)}">${esc(f.label)}</b><small>${esc(f.hi)}</small>${f.required ? '<span class="required-tag">Required</span>' : ''}${isFollowUp(f) ? `<span class="followup-tag" title="Shown because of an earlier answer">Follow-up</span>` : ''}${isFlagged ? '<span class="review-tag">Check answer</span>' : ''}</div>
+        <div class="field-tools">${confidenceBadge(rec.meta?.[f.key])}
           ${vm.ttsAvailable ? speakButton(f.key, f.label, vm.speakingKey, 'field-speak') : ''}
-          <button class="fmic ${meta ? 'rec' : ''}" data-action="field-mic" data-key="${esc(f.key)}" aria-label="Re-speak ${esc(f.label)}" title="Re-speak this answer">${icon(meta ? 'stop' : 'mic', 17)}</button>
+          <button class="fmic ${isRecording ? 'rec' : ''}" data-action="field-mic" data-key="${esc(f.key)}" aria-label="Re-speak ${esc(f.label)}" title="Re-speak this answer">${icon(isRecording ? 'stop' : 'mic', 17)}</button>
         </div></div>
       <div class="f-ask" lang="${esc(prompt.lang)}">${esc(prompt.text)}</div>
       ${f.type === 'date' ? renderFieldInput(f, val, vm.heldAnswers?.[f.key]) : renderFieldInput(f, vm.heldAnswers?.[f.key] ?? val)}</article>`;
-  }).join('');
+  };
+  const groups = [
+    { id: 'flagged', title: 'Flagged answers', fields: flagged, empty: 'No answers flagged for review.' },
+    { id: 'unanswered', title: 'Unanswered questions', fields: unanswered, empty: 'All active questions have an answer.' },
+    { id: 'other', title: 'Other saved answers', fields: otherAnswers },
+    { id: 'auto-filled', title: 'Auto-filled answers', fields: autoFilled },
+  ].filter((group) => group.fields.length || group.empty);
+  const fields = groups.map((group) => `<section class="verify-section ${group.id}" aria-labelledby="verify-${group.id}">
+    <div class="verify-section-head"><h2 id="verify-${group.id}">${group.title}</h2><span class="verify-count">${group.fields.length}</span></div>
+    ${group.fields.length ? `<div class="fields">${group.fields.map(renderField).join('')}</div>` : `<p class="verify-empty">${group.empty}</p>`}
+  </section>`).join('');
   const body = `<div class="grid ver-grid">
-    <div class="fields">${fields}</div>
+    <div class="verify-groups">${fields}</div>
     <div class="col sticky">
       ${renderMissing(vm.template, rec, { speakingKey: vm.speakingKey, tts: vm.ttsAvailable })}
       ${messageList(vm.messages.filter((m) => m.kind !== 'info'))}

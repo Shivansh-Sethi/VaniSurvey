@@ -3,6 +3,8 @@ import { STORES } from './db.js';
 import { SAMPLES, TEMPLATES, optionLabels } from '../config/templates.js';
 import { extractAll } from '../core/extractor.js';
 import { AUDIT_TYPES, appendAudit, auditEntry } from '../core/audit.js';
+import { SYNC_STATUS } from './records.js';
+import { ValidationError } from '../lib/errors.js';
 
 /**
  * Read access to synced household records for supervisors. In the prototype this reads the simulated
@@ -13,6 +15,7 @@ export function createSupervisorSource(store) {
     list: () => store.getAll(STORES.server),
     get: (id) => store.get(STORES.server, id),
     loadDemo: (opts) => loadDemoData(store, opts),
+    seedDemoRecords: (records) => seedMissingDemoRecords(store, records),
   };
 }
 
@@ -93,6 +96,66 @@ export function generateDemoRecords({ now = Date.now, days = 7, count = 42, seed
     });
   }
   return records;
+}
+
+export function generateDemoDraft({ recordId = 'DEMO-DRAFT-001', enumeratorId = 'DEMO-ENUM Sample Enumerator', now = Date.now() } = {}) {
+  const template = TEMPLATES[0];
+  const [, transcript] = SAMPLES[template.id][0];
+  const extracted = extractAll(transcript, template);
+  const createdAt = now - 4 * 60 * 60 * 1000;
+  const values = {};
+  const meta = {};
+  let audit = [
+    auditEntry({ type: AUDIT_TYPES.created, at: createdAt, actor: enumeratorId }),
+    auditEntry({ type: AUDIT_TYPES.consent, at: createdAt + 5000, actor: enumeratorId, note: 'sample consent granted' }),
+  ];
+  let answered = 0;
+  for (const field of template.fields) {
+    const result = extracted[field.key];
+    if (!result || answered >= 3) continue;
+    values[field.key] = result.value;
+    meta[field.key] = { confidence: result.confidence, source: 'voice', corrected: Boolean(result.corrected) };
+    audit = appendAudit(audit, [auditEntry({
+      type: AUDIT_TYPES.fieldChanged,
+      at: createdAt + 60_000 + answered * 1000,
+      actor: enumeratorId,
+      field: field.key,
+      to: result.value,
+      source: 'voice',
+    })]);
+    answered++;
+  }
+  return {
+    record_id: recordId,
+    survey_template_id: template.id,
+    enumerator_id: enumeratorId,
+    sync_status: SYNC_STATUS.draft,
+    consent: true,
+    consent_at: createdAt + 5000,
+    date: new Date(now).toISOString().slice(0, 10),
+    transcript,
+    values,
+    meta,
+    audit,
+    created_at: createdAt,
+    updated_at: now - 10 * 60 * 1000,
+    demo: true,
+  };
+}
+
+export async function seedMissingDemoRecords(store, records) {
+  if (!Array.isArray(records) || records.some((record) => !record?.record_id || !record.demo)) {
+    throw new ValidationError('invalid demo records');
+  }
+  const existingIds = new Set((await store.getAll(STORES.server)).map((record) => record.record_id));
+  let added = 0;
+  for (const record of records) {
+    if (existingIds.has(record.record_id)) continue;
+    await store.put(STORES.server, record);
+    existingIds.add(record.record_id);
+    added++;
+  }
+  return added;
 }
 
 export async function loadDemoData(store, opts) {

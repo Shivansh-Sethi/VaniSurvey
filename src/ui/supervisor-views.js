@@ -84,7 +84,7 @@ function enumeratorTable(rows) {
 function flaggedTable(rows) {
   if (!rows.length) return `<div class="empty-state">${icon('check', 18)}<div>No households need review in this period</div></div>`;
   return `<table class="tbl flagged-table"><thead><tr><th>Record</th><th>Enumerator</th><th>Survey</th><th>Why</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr>
-    <td data-label="Record"><code>${esc(r.id)}</code></td><td data-label="Enumerator">${esc(r.enumerator)}</td><td data-label="Survey">${esc(r.template)}</td>
+    <td data-label="Record"><code>${esc(r.id)}</code>${r.demo ? '<small class="src-tag">sample</small>' : ''}</td><td data-label="Enumerator">${esc(r.enumerator)}</td><td data-label="Survey">${esc(r.template)}</td>
     <td data-label="Why"><div class="chips-col">${r.flags.map(statusChip).join('')}</div></td>
     <td class="num" data-label="Action"><button class="btn ghost sm" data-action="sup-record" data-id="${esc(r.id)}">View</button></td></tr>`).join('')}</tbody></table>`;
 }
@@ -160,7 +160,7 @@ export function renderEnumeratorFlagged(vm) {
       : `<button class="btn pri sm" data-action="enum-update-flagged" data-id="${esc(r.id)}">${r.localStatus === SYNC_STATUS.draft ? 'Resume update' : 'Update answers'}</button>`;
     return `<article class="card draft-card flagged-enumerator-card">
       <div class="draft-card-main"><span class="tpl-ic">${icon('alert', 20)}</span>
-        <div class="draft-card-info"><b>${esc(r.id)}</b><span>${esc(r.template)}</span><small>Submitted ${esc(updated)}</small></div></div>
+        <div class="draft-card-info"><b>${esc(r.id)}${r.demo ? ' <span class="src-tag">sample</span>' : ''}</b><span>${esc(r.template)}</span><small>Submitted ${esc(updated)}</small></div></div>
       <div class="chips-col">${r.flags.map(statusChip).join('')}</div>
       <div class="flagged-enumerator-action">${action}</div>
     </article>`;
@@ -173,7 +173,7 @@ export function renderEnumeratorFlagged(vm) {
         ? `<div class="draft-list">${rows}</div>`
         : `<div class="empty-state">${icon('check', 30)}<div>No flagged surveys to update</div><small>Surveys you submitted that need corrections will appear here.</small></div>`;
   const body = `<div class="card"><div class="card-head"><h2>Your flagged surveys</h2><span class="small">${flagged.items.length} to update</span></div>
-    <p class="small">Only surveys submitted from your account are listed. Updating one keeps its existing record ID and audit history.</p>
+    <p class="small">Your flagged surveys and shared sample items appear here. Updating one keeps its existing record ID and audit history.</p>
     ${content}</div>`;
   return renderShell(vm, { title: 'Flagged items', sub: 'Review and update your submitted surveys', body });
 }

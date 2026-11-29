@@ -6,7 +6,7 @@ import { ROLES } from '../data/auth.js';
 import { extractAll } from '../core/extractor.js';
 import { buildFeedback, checkRecord, runVerificationLoop, verifyWithAgent } from '../core/verifier.js';
 import { SYNC_STATUS, newDraft, toSyncedSummary } from '../data/records.js';
-import { generateDemoRecords } from '../data/supervisor.js';
+import { generateDemoDraft, generateDemoRecords } from '../data/supervisor.js';
 import { StorageError, ValidationError, toUserMessage } from '../lib/errors.js';
 import { isEmpty } from '../lib/html.js';
 import { WISPR_FIELD_HINT, WISPR_HINT, pickAdapter, speechErrorMessage, speechUnavailableReason } from '../speech/adapters.js';
@@ -134,14 +134,14 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   const savedLabel = () =>
     state.savedAt ? `Saved locally ${state.savedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '';
 
-  const isMine = (record) => (record.enumerator_id || 'unassigned') === actor();
+  const isMine = (record) => record.demo || (record.enumerator_id || 'unassigned') === actor();
 
   async function refreshDashboard() {
     try {
       const { today, drafts } = await repo.dashboard();
       state.today = today;
-      state.draftCount = drafts.length;
       state.drafts = drafts.filter(isMine).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+      state.draftCount = state.drafts.length;
     } catch (err) {
       handleError(err, 'dashboard.load_failed');
     }
@@ -149,10 +149,19 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
 
   async function ensureDashboardDemoData() {
     try {
-      const summaries = generateDemoRecords({ now: now() })
+      const demoRecords = generateDemoRecords({ now: now() });
+      const summaries = demoRecords
         .map((record) => toSyncedSummary(record, { now: record.server_received_at }));
       const added = await repo.seedDemoSummaries(summaries);
+      const draftAdded = await repo.seedDemoDraft(generateDemoDraft({
+        recordId: `DEMO-DRAFT-${state.user.id}`,
+        enumeratorId: actor(),
+        now: now(),
+      }));
+      const serverAdded = await supervisorSource.seedDemoRecords(demoRecords);
       if (added) logger.info('dashboard.demo_seeded', { count: added });
+      if (draftAdded) logger.info('dashboard.demo_draft_seeded', { recordId: `DEMO-DRAFT-${state.user.id}` });
+      if (serverAdded) logger.info('dashboard.demo_server_seeded', { count: serverAdded });
     } catch (err) {
       handleError(err, 'dashboard.demo_seed_failed');
     }
@@ -694,8 +703,8 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     const notes = {};
     const corrections = [];
     for (const [key, r] of Object.entries(found)) {
-      const source = rec.meta[key]?.source;
-      if (source === 'typed' || source === 're-spoken' || rec.meta[key]?.manual) continue; // never overwrite a manual fix
+      const existingSource = rec.meta[key]?.source;
+      if (existingSource === 'typed' || existingSource === 're-spoken' || rec.meta[key]?.manual) continue; // never overwrite a manual fix
       rec.values[key] = r.value;
       rec.meta[key] = { confidence: r.confidence, source, corrected: Boolean(r.corrected) };
       if (r.corrected) {
@@ -1013,12 +1022,13 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       const records = await supervisorSource.list();
       const items = [];
       for (const record of records) {
-        if (record.demo || !record.server_received_at || !ownsRecord(record)) continue;
+        if (!record.server_received_at || (!record.demo && !ownsRecord(record))) continue;
         const flags = flagRecord(record);
         if (!flags.length) continue;
         const local = await repo.get(record.record_id);
         items.push({
           id: record.record_id,
+          demo: Boolean(record.demo),
           template: getTemplate(record.survey_template_id).name,
           completedAt: record.completed_at,
           flags,
@@ -1047,7 +1057,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       return;
     }
     const source = await supervisorSource.get(id);
-    if (!source || source.demo || !source.server_received_at || !ownsRecord(source)) {
+    if (!source || !source.server_received_at || (!source.demo && !ownsRecord(source))) {
       toast('That flagged survey is no longer available for your account.');
       await loadEnumeratorFlagged();
       return;

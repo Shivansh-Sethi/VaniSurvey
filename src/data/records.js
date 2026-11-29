@@ -102,6 +102,14 @@ export function createRecordRepository(store, { clock = () => Date.now() } = {})
       }
       return added;
     },
+    async seedDemoDraft(record) {
+      if (!record?.record_id || !record.demo || record.sync_status !== SYNC_STATUS.draft) {
+        throw new ValidationError('invalid demo draft');
+      }
+      if (await store.get(STORES.records, record.record_id)) return false;
+      await store.put(STORES.records, record);
+      return true;
+    },
     async dashboard(date = todayString(new Date(clock()))) {
       const all = await store.getAll(STORES.records);
       const drafts = all.filter((r) => r.sync_status === SYNC_STATUS.draft);
