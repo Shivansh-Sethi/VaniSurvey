@@ -1,0 +1,321 @@
+// Generated with qStack
+import { escapeHtml as esc, isEmpty } from '../lib/html.js';
+import { optionLabels } from '../config/templates.js';
+import { SYNC_STATUS } from '../data/records.js';
+import { icon, templateIcon } from './icons.js';
+import { renderAuditTimeline } from './components.js';
+import { promptFor } from '../config/prompts.js';
+import { activeFields, isFollowUp } from '../core/relevance.js';
+
+/**
+ * Pure view functions: (viewModel) -> HTML string. All interactive elements declare
+ * data-action / data-input so the controller can use event delegation.
+ */
+
+const STEPS = ['capture', 'verify', 'submit'];
+const LANGUAGE_OPTIONS = [['hi-IN', 'हिंदी - Hinglish'], ['en-IN', 'English'], ['mr-IN', 'मराठी'], ['bho-IN', 'भोजपुरी']]; /* [cut off / unclear] */
+
+export function badge(status) {
+  const cls = status === SYNC_STATUS.synced ? 'b-synced' : status === SYNC_STATUS.queued ? 'b-queued' : 'b-draft';
+  const label = status === SYNC_STATUS.synced ? 'Synced' : status === SYNC_STATUS.queued ? 'Queued' : 'Draft';
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+
+export function confidenceBadge(meta) {
+  if (!meta) return '';
+  const cls = meta.confidence >= 0.85 ? 'c-hi' : meta.confidence >= 0.7 ? 'c-mid' : 'c-lo';
+  const label = meta.source === 'typed' ? 'Edited' : meta.source === 're-spoken' ? 'Re-spoken' : `${Math.round(meta.confidence * 100)}%`;
+  return `<span class="conf ${cls}">${esc(label)}${meta.corrected ? ' · fixed' : ''}</span>`;
+}
+
+function message(m) {
+  const ic = m.kind === 'ok' ? 'check' : m.kind === 'warn' ? 'alert' : 'info';
+  return `<div class="msg ${esc(m.kind)}" role="status">${icon(ic, 20)}<div>${esc(m.hi)}${m.hi ? `<span class="hi">${esc(m.en)}</span>` : ''}</div></div>`; 
+}
+
+const messageList = (list) => (list.length ? `<div class="msgs">${list.map(message).join('')}</div>` : '');
+
+function stat(n, label, ic, fg, bg) {
+  return `<div class="stat"><span class="s-ic" style="color:${fg};background:${bg}">${icon(ic, 22)}</span><div><b>${n}</b><span>${esc(label)}</span></div></div>`; /* [cut off / unclear] */
+}
+
+export function renderShell(vm, { title, sub = '', body }) {
+  const idx = STEPS.indexOf(vm.screen);
+  const rec = vm.record;
+  const isSupervisor = vm.user?.role === 'supervisor';
+  const constSteps = ['Record conversation', 'Verify answers', 'Submit & queue']; /* [unclear] */
+  const steps = constSteps
+    .map((s, i) => `<li class="${i < idx ? 'done' : i === idx ? 'cur' : ''}"><span class="dot">${i < idx ? icon('check', 12) : i + 1}</span><span>${esc(s)}</span></li>`)
+    .join('');
+  const workflow = idx >= 0 ? `<ol class="flow-steps" aria-label="Survey progress">${steps}</ol>` : '';
+  return `<div class="shell">
+<aside class="side">
+  <div class="brand"><div class="logo">${icon('mic', 20)}</div><div><b>VaniSurvey</b><small>Voice-first field survey</small></div></div>
+  <nav class="primary-nav ${isSupervisor ? 'supervisor-nav' : 'field-nav'}"><button class="nav ${vm.screen === 'home' ? 'on' : ''}" data-action="nav-home">${icon('home', 18)} Dashboard</button>
+  <button class="nav" data-action="nav-start">${icon('plus', 18)} New survey</button>
+  ${isSupervisor ? `<button class="nav ${vm.screen.startsWith('supervisor') ? 'on' : ''}" data-action="nav-supervisor">${icon('users', 18)} Supervisors</button>` : ''}</nav>
+  ${idx >= 0 ? `<div class="side-sec"><div class="side-lbl">Survey progress</div><ol class="vsteps">${steps}</ol></div>` : ''}
+  <div class="cur-rec">${rec ? `<div class="side-sec"><div class="side-lbl">Active record</div><b>${esc(rec.record_id)}</b><small>${esc(vm.template.name)}</small></div>` : ''}</div>
+  <div class="side-foot">${vm.user ? `<div class="user-chip"><span class="avatar-sm">${esc(vm.user.name.trim()[0] || '?')}</span><div><b>${esc(vm.user.name)}</b><small>${esc(vm.user.id)} · ${esc(vm.user.role)}</small></div></div>` : ''}
+    <button class="icon-btn dark" data-action="sign-out" aria-label="Sign out" title="Sign out">${icon('logout', 16)}</button></div>
+  <div class="net-box"><button class="net ${vm.online ? '' : 'off'}" data-action="toggle-network">${icon(vm.online ? 'wifi' : 'wifioff', 15)}<span>${vm.online ? 'Online' : 'Offline'}</span></button>
+    <small>Click to simulate network loss</small></div>
+</aside>
+<div class="content">
+  <div class="topbar">${!['home', 'supervisor', 'supervisor-forms', 'supervisor-team'].includes(vm.screen) ? `<button class="icon-btn" data-action="back" aria-label="Back">${icon('back', 18)}</button>` : ''}
+    <div class="tb-title"><h1>${esc(title)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div></div>
+  ${workflow}
+  <div class="page">${vm.storageWarning ? message({ kind: 'warn', en: vm.storageWarning }) : ''}${body}</div>
+</div></div>`;
+}
+
+function resumeCard(vm) {
+  if (!vm.draft) return '';
+  const answered = Object.values(vm.draft.values).filter((v) => !isEmpty(v)).length;
+  const total = activeFields(vm.draftTemplate, vm.draft.values).length;
+  const progress = total ? Math.round((answered / total) * 100) : 0;
+  return `<div class="card resume"><div class="r-main"><span class="tag">Unfinished</span>
+    <h2 style="margin-top:8px">Resume last draft · <span class="mono">${esc(vm.draft.record_id)}</span></h2>
+    <div class="small">${esc(vm.draftTemplate.name)} · ${answered}/${total} answered</div>
+    <div class="prog-wrap"><span class="prog-bar" style="width:${progress}%"></span></div></div>
+    <button class="btn pri" data-action="resume">Resume ${icon('arrow', 18)}</button></div>`;
+}
+
+function todayTable(vm) {
+  if (!vm.today.length) {
+    return `<div class="empty-state">${icon('inbox', 30)}<div>No surveys completed yet today</div><small>Your submitted surveys will appear here.</small></div>`;
+  }
+  const rows = vm.today.map((r) => {
+    const t = vm.templateOf(r.survey_template_id);
+    const [ic, fg, bg] = templateIcon(t.id);
+    const who = r.title || r.values?.[t.fields[0].key] || '-';
+    return `<tr><td class="mono">${esc(r.record_id)}</td><td>${esc(who)}</td>
+      <td><div class="t-survey"><span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 16)}</span>${esc(t.name)}</div></td>
+      <td>${badge(r.sync_status)}${r.conflict_note ? `<small class="ri-note">${esc(r.conflict_note)}</small>` : ''}</td></tr>`;
+  });
+  return `<table class="tbl"><thead><tr><th>Record</th><th>Respondent</th><th>Survey</th><th>Status</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
+}
+
+export function renderHome(vm) {
+  const s = vm.settings;
+  const isSupervisor = vm.user?.role === 'supervisor';
+  const queued = vm.today.filter((r) => r.sync_status === SYNC_STATUS.queued).length;
+  const synced = vm.today.filter((r) => r.sync_status === SYNC_STATUS.synced).length;
+  const operatorName = vm.user.name.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  const operatorRole = isSupervisor ? 'Supervisor' : 'Enumerator';
+  const templates = vm.templates.map((t) => {
+    const [ic, fg, bg] = templateIcon(t.id);
+    const sel = t.id === s.templateId;
+    return `<button class="tpl ${sel ? 'sel' : ''}" data-action="select-template" data-id="${esc(t.id)}" aria-pressed="${sel}">
+      <span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 22)}</span>
+      <span class="tpl-txt"><b>${esc(t.name)}</b><small>${esc(t.hi)} · ${t.fields.length} questions</small></span>
+      <span class="radio">${sel ? icon('check', 13) : ''}</span></button>`;
+  }).join('');
+  const adapters = vm.adapterOptions
+    .map((a) => `<option value="${esc(a.id)}" ${s.adapter === a.id ? 'selected' : ''} ${a.available ? '' : 'disabled'}>${esc(a.label)}</option>`)
+    .join('');
+  const body = `
+    <div class="stats">
+      ${stat(vm.today.length, 'Completed today', 'doc', '#0d7a5f', '#e3f4ee')}
+      ${stat(queued, 'Queued offline', 'inbox', '#b45309', '#fef3c7')}
+      ${stat(synced, 'Synced', 'check', '#1d4ed8', '#dbeafe')}
+      ${stat(vm.draftCount, 'Drafts on device', 'save', '#6d28d9', '#ede9fe')}
+    </div>
+    <div class="grid home-grid ${vm.draft ? 'has-draft' : 'no-draft'}">
+      <div class="col">${resumeCard(vm)}
+        <div class="card"><div class="card-head"><h2>Today's surveys</h2>
+          <button class="btn ghost sm" data-action="sync-all" ${vm.syncing ? 'disabled' : ''}>${icon('sync', 15)} ${vm.syncing ? 'Syncing...' : 'Sync all now'}</button></div>
+          ${todayTable(vm)}</div>
+      </div>
+      <div class="col">
+        <div class="card"><h2>Start a survey</h2><div class="small">Choose the schema to fill for the next household · सर्वे चुनें</div>
+          <div class="tpl-list">${templates}</div>
+          <button class="btn pri" data-action="start" style="margin-top:16px">${icon('plus', 20)} Start new survey</button>
+          <div class="assigned-as small">Surveys saved under <b>${esc(operatorName || vm.user.name)}</b> · ${operatorRole} (${esc(vm.user.id)})</div>
+          ${isSupervisor
+            ? `<label class="lbl" for="prefix" style="margin-top:14px">Survey ID prefix</label>
+              <div class="prefix-row"><input id="prefix" data-input="prefix" value="${esc(s.prefix)}" maxlength="10" autocomplete="off" />
+                <span class="id-pill">Next ID: <b data-ref="next-id">${esc(vm.nextId)}</b></span></div>`
+            : `<div class="assigned-as id-note small">Survey IDs are assigned automatically · Next ID <b>${esc(vm.nextId)}</b></div>`}
+        </div>
+        <details class="card settings"><summary>Settings</summary>
+          <label class="lbl" for="adapter" style="margin-top:14px">Speech input</label>
+          <select id="adapter" data-input="adapter" class="option">
+            <option value="auto" ${s.adapter === 'auto' ? 'selected' : ''}>Auto (best available)</option>${adapters}
+          </select>
+          ${isSupervisor ? `<label class="lbl" for="llm" style="margin-top:14px">Verification LLM endpoint (optional, HTTPS)</label>
+            <input id="llm" data-input="llm" type="url" placeholder="Blank = on-device verifier" value="${esc(s.llmEndpoint)}" />` : ''}
+          <div class="small" style="margin-top:10px">Drafts stay on this device until they sync.</div>
+        </details>
+      </div>
+    </div>`;
+  const h = vm.now.getHours();
+  const greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
+  const date = vm.now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  return renderShell(vm, { title: `Namaste, ${operatorName || 'there'}`, sub: `${greet} · ${date}`, body }); /* [unclear] */
+}
+
+function speakButton(key, label, speakingKey, cls = 'fspk') {
+  const on = speakingKey === key;
+  return `<button class="${cls}" ${on ? 'on' : ''} data-action="speak-field" data-key="${esc(key)}" aria-pressed="${on}" aria-label="${on ? 'Stop reading' : 'Read the question aloud'}: ${esc(label)}"
+    title="${on ? 'Stop reading' : 'Read the question aloud'}">${icon(on ? 'stop' : 'volume', 17)}</button>`;
+}
+
+/**
+ * "Ask next" panel. Each unanswered question is a button that reads it aloud.
+ * @param {{ speakingKey: string|null, tts?: boolean }} [opts]
+ */
+export function renderMissing(template, record, { speakingKey, tts = false } = {}) {
+  const asked = activeFields(template, record.values);
+  const missing = asked.filter((f) => isEmpty(record.values[f.key]));
+  const done = asked.length - missing.length;
+  const progress = asked.length ? Math.round((done / asked.length) * 100) : 100;
+  const items = missing.map((f) => {
+    const btn = tts
+      ? `<button class="missing-speak ${speakingKey === f.key ? 'on' : ''}" data-action="speak-field" data-key="${esc(f.key)}" aria-label="Read aloud: ${esc(f.label)}" title="Read question aloud">${icon(speakingKey === f.key ? 'stop' : 'volume', 14)}</button>`
+      : '';
+    return `<div class="missing-item">${btn}<span><b>${esc(f.label)}</b><small>${esc(f.hi)}</small></span></div>`;
+  }).join('');
+  const next = missing[0];
+  const readNext = tts && next
+    ? `<button class="btn pri read-next ${speakingKey === next.key ? 'on' : ''}" data-action="speak-field" data-key="${esc(next.key)}">${icon(speakingKey === next.key ? 'stop' : 'volume', 18)}${speakingKey === next.key ? 'Stop reading' : 'Read next question aloud · ' + esc(next.label)}</button>`
+    : '';
+  return `<section class="card missing ${missing.length ? 'has-missing' : 'complete'}" role="status" aria-live="polite">
+    <div class="missing-head"><div><b>${missing.length ? `${missing.length} ${missing.length === 1 ? 'answer needs' : 'answers need'} review` : 'All answers captured'}</b><small>${done} of ${asked.length} answered</small></div>
+      <span class="missing-count">${done}/${asked.length}</span></div>
+    <div class="prog-wrap" role="progressbar" aria-label="Survey answers completed" aria-valuemin="0" aria-valuemax="${asked.length}" aria-valuenow="${done}">
+      <span class="prog-bar" style="width:${progress}%"></span></div>
+    ${missing.length ? `<div class="missing-list"><h3>Still to answer</h3><div class="missing-items">${items}</div>${readNext}</div>` : '<p class="missing-done">Every active question has an answer. You can continue to review.</p>'}
+  </section>`;
+}
+
+export function renderConsent(vm) {
+  const rec = vm.record;
+  const body = `<div class="card consent">
+    <div class="consent-ic">${icon('shield', 42)}</div><h2>Ask for voice consent</h2>
+    <div class="small">Read this to the respondent · अनुमति लें</div>
+    <blockquote class="blockquote">"Kya hum aapki baat record kar sakte hain? Sirf survey ke liye."</blockquote>
+    <ul class="assure"><li>${icon('check', 18)} Speech is turned into text on the device</li><li>${icon('check', 18)} Audio is never stored, only answers</li></ul>
+    <div class="row"><button class="btn ghost" data-action="no-consent">Continue without voice</button>
+      <button class="btn pri" data-action="consent">${icon('check', 20)} Respondent agreed</button></div></div>`;
+  return renderShell(vm, { title: 'Voice consent', sub: `${vm.record.record_id} · ${vm.template.name}`, body });
+}
+
+export function renderCapture(vm) {
+  const rec = vm.record;
+  if (!rec.consent) return renderConsent(vm);
+  const voiceOff = rec.consent === 'none';
+  const langs = LANGUAGE_OPTIONS
+    .map(([v, l]) => `<button data-action="set-lang" data-lang="${v}" class="${vm.settings.lang === v ? 'on' : ''}" aria-pressed="${vm.settings.lang === v}">${esc(l)}</button>`)
+    .join('');
+  const samples = vm.samples.map((s, i) => `<button data-action="sample" data-index="${i}">${esc(s.label)}</button>`).join('');
+  const micLabel = vm.recording ? 'Recording, click to stop' : voiceOff ? 'Voice off · type the conversation' : 'Click to record the conversation';
+  const body = `<div class="grid cap-grid">
+    <div class="col sticky"><div class="card mic-card">
+      <div class="lang-seg" role="group" aria-label="Speech language">${langs}</div>
+      <div class="mic-wrap ${vm.recording || vm.simulating ? 'rec' : ''}"><span class="ring r1"></span><span class="ring r2"></span>
+        <button class="mic ${vm.recording ? 'rec' : ''}" data-action="mic" ${voiceOff ? 'disabled' : ''} aria-pressed="${vm.recording}" aria-label="${vm.recording ? 'Stop recording' : 'Start recording'}">
+          ${icon(vm.recording ? 'stop' : 'mic', 36)}</button></div>
+      <div class="mic-label">${esc(micLabel)}</div>
+      ${vm.hasBundledSample ? `<button class="btn ghost sm sample-rec ${vm.simulating ? 'on' : ''}" data-action="play-sample">${icon(vm.simulating ? 'stop' : 'play', 15)} ${vm.simulating ? 'Stop' : 'Use sample recording'}</button>` : ''}
+      <div class="small" data-ref="mic-status" aria-live="polite">${vm.recording ? 'Listening...' : voiceOff ? '' : esc(vm.speechHint)}</div>
+      <canvas class="waveform" data-ref="wave" aria-hidden="true"></canvas>
+      <span class="adapter">${esc(vm.adapterLabel)}</span>
+    </div></div>
+    <div class="col">
+      ${renderMissing(vm.template, rec, { speakingKey: vm.speakingKey, tts: vm.ttsAvailable })}
+      ${messageList(vm.messages)}
+      <div class="card"><div class="card-head"><h2>Conversation transcript</h2><span class="badge saved" data-ref="saved">${esc(vm.savedLabel)}</span></div>
+        ${vm.samples.length ? `<div class="samples"><span class="small">Or paste a sample without extracting:</span>${samples}</div>` : ''}
+        <textarea data-input="transcript" aria-label="Conversation transcript" placeholder="Speak, or type what the household said...">${esc(rec.transcript)}</textarea>
+        <div class="card-actions"><button class="btn ghost" data-action="to-verify">Review answers</button>
+          <button class="btn pri" data-action="extract" ${vm.verifying ? 'disabled' : ''}>${icon('bolt', 18)} ${vm.verifying ? 'Verifying...' : 'Extract all answers'}</button></div>
+      </div>
+    </div></div>`;
+  return renderShell(vm, { title: 'Record conversation', sub: `${rec.record_id} · ${vm.template.name}`, body });
+}
+
+export function renderFieldInput(field, value) {
+  if (field.type === 'enum' || field.type === 'amount') {
+    return `<div class="opts" role="group" aria-label="${esc(field.label)}">${optionLabels(field)
+      .map((o) => `<button class="opt ${o === value ? 'on' : ''}" data-action="opt" data-key="${esc(field.key)}" data-value="${esc(o)}" aria-pressed="${o === value}">${esc(o)}</button>`)
+      .join('')}</div>`;
+  }
+  const common = `id="f_${esc(field.key)}" data-input="field" data-key="${esc(field.key)}" value="${esc(value)}" aria-label="${esc(field.label)}"`;
+  if (field.type === 'number') return `<input ${common} type="number" min="${esc(field.min)}" max="${esc(field.max)}" placeholder="Enter number" />`;
+  return `<input ${common} maxlength="300" placeholder="Type or use mic" />`;
+}
+
+export function renderVerify(vm) {
+  const rec = vm.record;
+  const fields = activeFields(vm.template, rec.values).map((f, i) => {
+    const val = rec.values[f.key];
+    const meta = rec.fieldRecording === f.key;
+    const prompt = promptFor(f, vm.settings.lang);
+    return `<article class="card field ${isEmpty(val) ? 'empty' : ''}" aria-labelledby="field_${esc(f.key)}">
+      <div class="f-top"><span class="f-num">${i + 1}</span>
+        <div class="f-lbl"><b id="field_${esc(f.key)}">${esc(f.label)}</b><small>${esc(f.hi)}</small>${isFollowUp(f) ? `<span class="followup-tag" title="Shown because of an earlier answer">Follow-up</span>` : ''}</div>
+        <div class="field-tools">${confidenceBadge(rec.meta[f.key])}
+          ${vm.ttsAvailable ? speakButton(f.key, f.label, vm.speakingKey, 'field-speak') : ''}
+          <button class="fmic ${meta ? 'rec' : ''}" data-action="field-mic" data-key="${esc(f.key)}" aria-label="Re-speak ${esc(f.label)}" title="Re-speak this answer">${icon(meta ? 'stop' : 'mic', 17)}</button>
+        </div></div>
+      <div class="f-ask" lang="${esc(prompt.lang)}">${esc(prompt.text)}</div>
+      ${renderFieldInput(f, val)}</article>`;
+  }).join('');
+  const body = `<div class="grid ver-grid">
+    <div class="fields">${fields}</div>
+    <div class="col sticky">
+      ${renderMissing(vm.template, rec, { speakingKey: vm.speakingKey, tts: vm.ttsAvailable })}
+      ${messageList(vm.messages.filter((m) => m.kind !== 'info'))}
+      <div class="card"><div class="card-head"><h2>Review</h2><span class="badge saved" data-ref="saved">${esc(vm.savedLabel)}</span></div>
+        <div class="small" style="margin-top:14px">Click an option, type a value, or use the mic on any question to re-speak it. Every change is saved on the device.</div>
+        <button class="btn pri" data-action="to-submit">Confirm answers ${icon('arrow', 18)}</button>
+        <button class="btn ghost" data-action="to-capture">${icon('back', 18)} Back to recordings</button>
+      </div></div></div>`;
+  return renderShell(vm, { title: 'Verify answers', sub: `${rec.record_id} · ${vm.template.name}`, body });
+}
+
+export function renderSubmit(vm) {
+  const rec = vm.record;
+  const t = vm.template;
+  const asked = activeFields(t, rec.values);
+  const missing = asked.filter((f) => isEmpty(rec.values[f.key]));
+  const c = vm.completed;
+  if (c && c.id === rec.record_id) {
+    const ok = c.status === SYNC_STATUS.synced;
+    const body = `<div class="card done-card">
+      <div class="done-ic ${ok ? 'ok' : 'q'}">${icon(ok ? 'check' : 'inbox', 40)}</div>
+      <h2>${ok ? 'Synced to server' : 'Saved in offline queue'}</h2>
+      <p class="small" style="margin-top:14px">${ok ? 'Local copy cleared to save device storage.' : 'Will sync automatically when the network returns, or use "Sync all now" on the dashboard.'}</p>
+      ${c.note ? message({ kind: 'warn', en: c.note }) : ''}
+      <div class="row"><button class="btn ghost" data-action="home">${icon('home', 18)} Dashboard</button><button class="btn pri" data-action="next">${icon('plus', 18)} Start next household</button></div></div>`;
+    return renderShell(vm, { title: 'Household complete', sub: `${rec.record_id} · ${t.name}`, body });
+  }
+  const rows = asked
+    .map((f) => `<div class="sum-row"><span>${esc(f.label)}</span><b class="${isEmpty(rec.values[f.key]) ? 'mut' : ''}">${isEmpty(rec.values[f.key]) ? 'Not answered' : esc(rec.values[f.key])}</b></div>`)
+    .join('');
+  const status = missing.length
+    ? message({ kind: 'warn', en: `${missing.length} question(s) still empty: ${missing.map((f) => f.label).join(', ')}. You can still complete.`, hi: 'कुछ सवाल अभी खाली हैं' })
+    : message({ kind: 'ok', en: 'All answers ready to submit.', hi: 'सभी जवाब तैयार हैं' });
+  const body = `<div class="grid sub-grid">
+    <div class="card"><div class="card-head"><h2>Answers</h2><span class="small">${asked.length - missing.length}/${asked.length} answered</span></div>${rows}</div>
+    <div class="col sticky">
+      <div class="card"><h2>Complete household</h2>
+        ${status}
+        <div class="small" style="margin-bottom:14px">${vm.online ? 'You are online: the survey will sync right away and the local copy will be cleared.' : 'You are offline: the survey goes to the offline queue and syncs when the network returns.'}</div>
+        <div class="submit-actions"><button class="btn pri" data-action="complete" ${vm.submitting ? 'disabled' : ''}>${icon('check', 20)} ${vm.online ? 'Complete & sync' : 'Complete (queue offline)'}</button>
+          <button class="btn ghost" data-action="to-verify">${icon('back', 18)} Edit answers</button></div>
+      </div>
+      <div class="card"><div class="card-head"><h2>Change history</h2><span class="small">${(rec.audit || []).length} entries</span></div>${renderAuditTimeline(rec.audit, t, { limit: 8 })}</div>
+    </div></div>`;
+  return renderShell(vm, { title: 'Submit & queue', sub: `${rec.record_id} · ${t.name}`, body });
+}
+
+export function renderLeaveDialog(vm) {
+  return `<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="leave-title">
+    <div class="sheet-ic">${icon('save', 28)}</div>
+    <h3 id="leave-title">Survey saved safely on phone</h3>
+    <p class="small" style="margin:8px 0 6px">Leave this household or continue recording?</p>
+    <button class="btn pri" data-action="dialog-stay">${icon('mic', 20)} Continue recording</button>
+    <button class="btn ghost" data-action="dialog-leave">Leave household (keep draft)</button></div></div>`;
+}
