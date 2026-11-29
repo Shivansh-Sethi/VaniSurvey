@@ -1,10 +1,11 @@
-const CACHE = 'vanisurvey-web-v7';
+const CACHE = 'vanisurvey-web-v17';
 const PRECACHE = [
   './',
   './index.html',
   './styles/app.css',
   './src/main.js',
   './src/config/templates.js',
+  './src/config/census.js',
   './src/config/prompts.js',
   './src/core/expressions.js',
   './src/core/relevance.js',
@@ -19,6 +20,10 @@ const PRECACHE = [
   './src/core/normalize.js',
   './src/core/extractor.js',
   './src/core/verifier.js',
+  './src/core/remote-extractor.js',
+  './src/core/translate.js',
+  './src/core/browser-translate.js',
+  './src/core/dates.js',
   './src/core/audit.js',
   './src/core/analytics.js',
   './src/data/supervisor.js',

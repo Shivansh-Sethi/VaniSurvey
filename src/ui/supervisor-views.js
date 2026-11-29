@@ -1,4 +1,5 @@
 
+import { formatDate } from '../core/dates.js';
 import { escapeHtml as esc, isEmpty } from '../lib/html.js';
 import { formatDuration } from '../core/analytics.js';
 import { getTemplate } from '../config/templates.js';
@@ -141,7 +142,7 @@ export function renderSupervisorRecord(vm) {
   const answers = t.fields.map((f) => {
     const v = r.values?.[f.key];
     const src = r.meta?.[f.key]?.source;
-    return `<div class="sum-row"><span>${esc(f.label)}</span><span class="${isEmpty(v) ? 'empty' : ''}">${isEmpty(v) ? 'Not answered' : esc(v)}${src ? `<span class="src-tag">${esc(src)}</span>` : ''}</span></div>`;
+    return `<div class="sum-row"><span>${esc(f.label)}</span><span class="${isEmpty(v) ? 'empty' : ''}">${isEmpty(v) ? 'Not answered' : esc(f.type === 'date' ? formatDate(v) : v)}${src ? `<span class="src-tag">${esc(src)}</span>` : ''}</span></div>`;
   }).join('');
   const body = `
     <div class="card rec-head"><span class="avatar" style="color:${fg};background:${bg}">${icon(ic, 20)}</span><div class="rec-meta"><b>${esc(r.record_id)}</b><span class="small">${esc(t.name)} · ${esc(r.enumerator_id || 'unassigned')}</span></div>${r.demo ? '<span class="src-tag">demo data</span>' : ''}</div>

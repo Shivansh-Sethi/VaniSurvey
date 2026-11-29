@@ -1,0 +1,129 @@
+{
+  "form_id": "household_demographics_v1",
+  "title": "Household and Demographic Survey",
+  "category": "population",
+  "language": ["hi-IN", "en-IN"],
+  "questions": [
+    {
+      "id": "head_name",
+      "label": "Name of head of household",
+      "type": "text",
+      "aliases": ["head's name", "mukhiya name", "मुखिया का नाम", "घर के मुखिया का नाम"],
+      "required": true
+    },
+    {
+      "id": "household_size",
+      "label": "How many people usually live in this household?",
+      "type": "number",
+      "aliases": ["family members", "how many people", "total members", "घर में कितने लोग", "परिवार के सदस्य"],
+      "required": true,
+      "min": 1,
+      "max": 30,
+      "unit": "count"
+    },
+    {
+      "id": "house_type",
+      "label": "What type of house does the family live in?",
+      "type": "single_select",
+      "aliases": ["house type", "type of house", "मकान का प्रकार", "घर किस तरह का है"],
+      "options": [
+        {"value": "Pucca", "label": "Pucca", "aliases": ["concrete house", "permanent house", "पक्का मकान", "पक्का घर"]},
+        {"value": "Semi-pucca", "label": "Semi-pucca", "aliases": ["partly concrete", "अर्ध पक्का", "सेमी पक्का मकान"]},
+        {"value": "Kutcha", "label": "Kutcha", "aliases": ["mud house", "temporary house", "कच्चा मकान", "कच्चा घर"]},
+        {"value": "Temporary", "label": "Temporary", "aliases": ["shanty", "makeshift", "अस्थायी मकान", "झोपड़ी"]}
+      ],
+      "required": true
+    },
+    {
+      "id": "occupation",
+      "label": "What is the primary occupation of the household head?",
+      "type": "single_select",
+      "aliases": ["main job", "household head's occupation", "मुखिया का मुख्य काम", "पेशा"],
+      "options": [
+        {"value": "Agriculture", "label": "Agriculture", "aliases": ["farming", "farmer", "खेती", "किसानी"]},
+        {"value": "Daily Wage", "label": "Daily Wage", "aliases": ["daily labour", "wage worker", "दिहाड़ी मजदूर", "दैनिक मजदूरी"]},
+        {"value": "Salaried", "label": "Salaried", "aliases": ["salary job", "job", "नौकरी", "वेतनभोगी"]},
+        {"value": "Self-employed", "label": "Self-employed", "aliases": ["own business", "व्यवसाय", "खुद का काम"]},
+        {"value": "Unemployed", "label": "Unemployed", "aliases": ["not working", "no job", "बेरोजगार", "कोई काम नहीं"]},
+        {"value": "Other", "label": "Other", "aliases": ["अन्य", "कुछ और"]}
+      ],
+      "required": true
+    },
+    {
+      "id": "monthly_income",
+      "label": "What is the approximate monthly household income in rupees?",
+      "type": "number_range",
+      "aliases": ["monthly income", "household income", "मासिक आय", "घर की कमाई"],
+      "min": 0,
+      "max": 1000000,
+      "unit": "INR",
+      "required": true
+    },
+    {
+      "id": "education",
+      "label": "What is the highest education level completed by the household head?",
+      "type": "single_select",
+      "aliases": ["education level", "qualification", "शिक्षा स्तर", "मुखिया की पढ़ाई"],
+      "options": [
+        {"value": "No formal education", "label": "No formal education", "aliases": ["illiterate", "no schooling", "अशिक्षित", "कोई पढ़ाई नहीं"]},
+        {"value": "Primary", "label": "Primary", "aliases": ["प्राथमिक"]},
+        {"value": "Secondary", "label": "Secondary", "aliases": ["10th", "matric", "दसवीं", "माध्यमिक"]},
+        {"value": "Higher Secondary", "label": "Higher Secondary", "aliases": ["12th", "intermediate", "बारहवीं", "उच्च माध्यमिक"]},
+        {"value": "Graduate", "label": "Graduate", "aliases": ["bachelors", "degree", "स्नातक", "ग्रेजुएट"]},
+        {"value": "Postgraduate", "label": "Postgraduate", "aliases": ["masters", "स्नातकोत्तर"]}
+      ],
+      "required": true
+    },
+    {
+      "id": "household_description",
+      "label": "Describe the household's living conditions and major challenges.",
+      "type": "long_text",
+      "aliases": ["living conditions", "household challenges", "रहने की स्थिति", "परिवार की समस्याएं"],
+      "max_length": 1000,
+      "required": false
+    },
+    {
+      "id": "members",
+      "label": "Household member details",
+      "type": "repeat_group",
+      "aliases": ["family members details", "परिवार के सदस्यों का विवरण"],
+      "min_items": 1,
+      "fields": [
+        {
+          "id": "member_name",
+          "label": "Member name",
+          "type": "text",
+          "aliases": ["सदस्य का नाम"]
+        },
+        {
+          "id": "member_age",
+          "label": "Age in completed years",
+          "type": "number",
+          "aliases": ["उम्र", "आयु"],
+          "min": 0,
+          "max": 120,
+          "unit": "years"
+        },
+        {
+          "id": "member_gender",
+          "label": "Gender",
+          "type": "single_select",
+          "aliases": ["लिंग"],
+          "options": [
+            {"value": "Male", "label": "Male", "aliases": ["man", "boy", "पुरुष", "लड़का"]},
+            {"value": "Female", "label": "Female", "aliases": ["woman", "girl", "महिला", "लड़की"]},
+            {"value": "Other", "label": "Other", "aliases": ["अन्य"]},
+            {"value": "Prefer not to say", "label": "Prefer not to say", "aliases": ["बताना नहीं चाहते"]}
+          ]
+        },
+        {
+          "id": "member_occupation",
+          "label": "Occupation",
+          "type": "text",
+          "aliases": ["job", "पेशा", "काम धंधा"],
+          "translate": true
+        }
+      ]
+    }
+  ]
+}

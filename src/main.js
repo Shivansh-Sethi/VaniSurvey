@@ -62,7 +62,7 @@ async function bootstrap() {
   templateStore.load(); // before settings, so a saved imported form id is recognized
   const settings = createSettingsStore({ storage: safeLocalStorage(), logger });
   const auth = createAuthStore({ storage: safeLocalStorage(), logger });
-  const isOnline = () => navigator.onLine && !settings.get().forcedOffline;
+  const isOnline = () => navigator.onLine && !settings.get().forceOffline;
   const repo = createRecordRepository(store);
   const syncService = createSyncService({ repo, transport: createSimulatedTransport({ store }), isOnline, logger });
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -83,6 +83,8 @@ async function bootstrap() {
     isOnline,
     logger,
     fetchImpl: window.fetch.bind(window),
+    // scripts/serve.mjs proxies /api/* to the Sarvam backend, so the default endpoint is same-origin.
+    defaultEndpoint: `${window.location.origin}/api/extract`,
     storageWarning: warning,
   });
   await app.start();

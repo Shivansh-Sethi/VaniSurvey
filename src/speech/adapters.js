@@ -124,9 +124,20 @@ export function createWebSpeechAdapter({ SpeechRecognition, isOnline, schedule =
   };
 }
 
-/** Placeholder for the Wispr Flow SDK; it should deliver filler-stripped text through onText. */
+export const WISPR_HINT = 'Wispr Flow: hold your Wispr hotkey and speak - the text appears in the box below. Press Extract when done.';
+export const WISPR_FIELD_HINT = 'Wispr Flow: hold your Wispr hotkey and say the answer - it is typed into this field.';
+
+/**
+ * Wispr Flow has no browser SDK: the desktop app (or iOS keyboard) types into whichever text field has
+ * focus, and that field's input handler picks the text up. So this adapter never opens the browser
+ * microphone; the app focuses the text box and shows WISPR_HINT. It is the default ('auto') voice input;
+ * browser speech is used only when chosen explicitly in Settings.
+ */
 export function createWisprAdapter() {
-  return { id: 'wispr', label: 'Wispr Flow (not configured)', available: () => false, isActive: () => false, start() {}, stop() {} };
+  return {
+    id: 'wispr', label: 'Wispr Flow (desktop app / iOS keyboard)',
+    available: () => true, isActive: () => false, start() {}, stop() {},
+  };
 }
 
 export function createManualAdapter() {

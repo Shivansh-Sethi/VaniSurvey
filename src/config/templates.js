@@ -1,5 +1,6 @@
 // Generated with qstack
 import { ValidationError } from '../lib/errors.js';
+import { CENSUS_SAMPLES, CENSUS_TEMPLATE } from './census.js';
 /** Survey schemas. Each field type maps to an extractor in src/core/extractor.js. */
 
 export const NUM_CUES = {
@@ -109,9 +110,10 @@ export const TEMPLATES = [
         'None': ['koi gaadi nahi', 'koi vahan nahi', 'no vehicle', 'kuch nahi hai'] } },
     ],
   },
+  CENSUS_TEMPLATE,
 ];
 
-export const FIELD_TYPES = Object.freeze(['text', 'number', 'enum', 'amount', 'summary']);
+export const FIELD_TYPES = Object.freeze(['text', 'number', 'enum', 'amount', 'summary', 'date']);
 
 /**
  * Returns the template with the given id, or the first template when the id is unknown.
@@ -150,6 +152,7 @@ export function optionLabels(field) {
 }
 
 export const SAMPLES = {
+  census: CENSUS_SAMPLES,
   hh_welfare: [
     ['Clean Hinglish + self-correction', 'Namaste ji. Unn mera naam Ramesh Kumar Yadav hai. Dekho ji, hum chaar log hain... nahi nahi, paanch log hain ghar mein. Main kheti karta hoon, matlab apna khet hai. Mahine ki kamai aath hazaar ke aaspaas hai. Peene ka paani handpump se aata hai. Ghar kaacha hai miiti ka. Card bpl hai. Bahu pregnant hai Usko tika lagwana hai.'],
     ['Noisy / unclear', 'Naam ji... (shor) ... naam Sunita Devi... umm... ... paani nal se ... card bpl ... bachche ro rahe ... dukaan hai chhoti si'],

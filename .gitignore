@@ -1,0 +1,11 @@
+.DS_Store
+.cert/
+node_modules/
+
+# Python backend
+backend/.env
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/

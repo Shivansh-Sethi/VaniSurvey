@@ -22,7 +22,7 @@ function tokenize(src) {
     const m = TOKEN.exec(src);
     if (!m) throw new ExpressionError(`Unexpected "${src.slice(pos).trim().slice(0, 12)}" in expression: ${src}`);
     pos = TOKEN.lastIndex;
-    if (m[1]) tokens.push({ t: 'ref', v: m[1].slice(2, -1) });
+    if (m[1]) tokens.push({ t: 'ref', v: m[1] });
     else if (m[2]) tokens.push({ t: 'str', v: m[2].slice(1, -1).replace(/\\(.)/g, '$1') });
     else if (m[3]) tokens.push({ t: 'num', v: Number(m[3]) });
     else if (m[4]) tokens.push({ t: 'op', v: m[4] });

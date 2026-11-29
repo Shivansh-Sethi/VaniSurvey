@@ -8,14 +8,18 @@ import { buildFeedback, checkRecord, runVerificationLoop, verifyWithAgent } from
 import { SYNC_STATUS, newDraft } from '../data/records.js';
 import { StorageError, ValidationError, toUserMessage } from '../lib/errors.js';
 import { isEmpty } from '../lib/html.js';
-import { pickAdapter, speechErrorMessage, speechUnavailableReason } from '../speech/adapters.js';
+import { WISPR_FIELD_HINT, WISPR_HINT, pickAdapter, speechErrorMessage, speechUnavailableReason } from '../speech/adapters.js';
+import { extractRemote } from '../core/remote-extractor.js';
+import { formatDate, parseDate } from '../core/dates.js';
+import { convertToEnglish, needsEnglish, parseEnglishNumber, translateEndpoint } from '../core/translate.js';
+import { createBrowserTranslator } from '../core/browser-translate.js';
 import { renderLeaveDialog, renderMissing } from './views.js';
 import { renderScreen } from './screens.js';
 import { promptFor } from '../config/prompts.js';
 import { createSpeaker } from '../speech/tts.js';
 import { AUDIT_TYPES, appendAudit, auditEntry, diffValues } from '../core/audit.js';
 import { buildSupervisorReport, flagRecord, recordMetrics } from '../core/analytics.js';
-import { activeFields, pruneIrrelevant } from '../core/relevance.js';
+import { activeFields, pruneIrrelevant, missingRequired } from '../core/relevance.js';
 
 const SAVE_DEBOUNCE_MS = 250;
 const TOAST_MS = 2800;
@@ -30,7 +34,7 @@ const WAVE_BARS = 48;
  *   fetchImpl?: Function, storageWarning?: string, now?: () => number }} deps
  */
 export function createApp({ root, overlay, win, repo, settings, syncService, supervisorSource,
-  auth, templateStore, speech, tts = createSpeaker(), isOnline, logger, fetchImpl, storageWarning = '', now = Date.now }) {
+  auth, templateStore, speech, tts = createSpeaker(), isOnline, logger, fetchImpl, defaultEndpoint = '', storageWarning = '', now = Date.now }) {
   const doc = win.document;
   const state = {
     screen: 'home',
@@ -43,7 +47,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     syncing: false,
     modal: null,
     today: [],
-    draft: null,
+    drafts: [], // the signed-in user's unfinished surveys, most recently saved first
     draftCount: 0,
     fieldRecording: null,
     completed: null,
@@ -58,6 +62,10 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     supervisor: { days: 7, templateId: 'all', enumeratorId: 'all', report: null, loading: false, detail: null, detailMetrics: null, detailFlags: [] },
   };
   let saveTimer = null;
+  const CONVERT_DELAY_MS = 1500; // Wispr Flow inserts its text in one go; wait until input settles
+  const conversions = new Map(); // field key -> pending or running translation of a dictated answer
+  const browserTranslator = createBrowserTranslator({ Translator: win.Translator, LanguageDetector: win.LanguageDetector, logger });
+  const dateDrafts = new Map(); // "recordId:key" -> date text as typed, so a redraw never wipes unfinished input
   let waveFrame = 0;
   let toastTimer = null;
 
@@ -67,6 +75,8 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   };
   const template = () => getTemplate(state.record ? state.record.survey_template_id : settings.get().templateId);
   const activeAdapter = () => pickAdapter(speech.adapters, settings.get().adapter);
+  /** Sarvam extraction endpoint: the supervisor's override, else this server's /api/extract proxy. */
+  const extractEndpoint = () => settings.get().llmEndpoint || defaultEndpoint;
   const speechHint = () => speechUnavailableReason({ SpeechRecognition: speech.SR, secureContext: win.isSecureContext, online: isOnline() });
   const $ = (sel) => root.querySelector(sel);
 
@@ -120,13 +130,14 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   const savedLabel = () =>
     state.savedAt ? `Saved locally ${state.savedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '';
 
+  const isMine = (record) => (record.enumerator_id || 'unassigned') === actor();
+
   async function refreshDashboard() {
     try {
       const { today, drafts } = await repo.dashboard();
-      const lastId = settings.get().lastDraftId;
       state.today = today;
       state.draftCount = drafts.length;
-      state.draft = drafts.find((d) => d.record_id === lastId && (d.enumerator_id || 'unassigned') === actor()) || null;
+      state.drafts = drafts.filter(isMine).sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
     } catch (err) {
       handleError(err, 'dashboard.load_failed');
     }
@@ -160,18 +171,18 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       submitting: state.submitting,
       syncing: state.syncing,
       fieldRecording: state.fieldRecording,
+      heldAnswers: heldAnswers(),
       completed: state.completed,
       savedLabel: savedLabel(),
       online: isOnline(),
       settings: settings.get(),
       nextId: settings.peekRecordId(),
       today: state.today,
-      draft: state.draft,
-      draftTemplate: state.draft && getTemplate(state.draft.survey_template_id),
+      drafts: state.drafts,
       draftCount: state.draftCount,
       adapterOptions: speech.adapters.map((a) => ({ id: a.id, label: a.label, available: a.available() })),
       adapterLabel: activeAdapter().label,
-      speechHint: speechHint(),
+      speechHint: activeAdapter().id === 'wispr' ? WISPR_HINT : activeAdapter().id === 'webspeech' ? speechHint() : '',
       samples: samples(),
       storageWarning: state.storageWarning,
       supervisor: state.supervisor,
@@ -272,10 +283,9 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     go('capture');
   }
 
-  async function resumeDraft() {
-    const id = settings.get().lastDraftId;
+  async function resumeDraft(id) {
     const record = id && (await repo.get(id));
-    if (!record || record.sync_status !== SYNC_STATUS.draft) {
+    if (!record || record.sync_status !== SYNC_STATUS.draft || !isMine(record)) {
       toast('That draft is no longer on this device.');
       await refreshDashboard();
       render();
@@ -283,6 +293,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     }
     state.record = record;
     state.completed = null;
+    state.savedAt = record.updated_at ? new Date(record.updated_at) : null; // not another survey's save time
     state.messages = [{ kind: 'info', en: `Resumed ${record.record_id}. Nothing was lost.`, hi: 'पिछला सर्वे वापस खुला, कुछ नहीं खोया।' }];
     go(Object.values(record.values).some((v) => !isEmpty(v)) ? 'verify' : 'capture');
   }
@@ -294,6 +305,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       const n = Number(raw);
       return Number.isFinite(n) ? n : '';
     }
+    if (field.type === 'date') return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
     if (field.type === 'enum' || field.type === 'amount') {
       if (!optionLabels(field).includes(raw)) throw new ValidationError(`Invalid option for ${field.key}`);
       return raw;
@@ -301,15 +313,136 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     return String(raw ?? '').slice(0, MAX_TEXT_LENGTH);
   }
 
-  function setFieldValue(key, raw, meta = { confidence: 1, source: 'typed' }) {
+  function setFieldValue(key, raw, meta = { confidence: 1, source: 'typed' }, note) {
     const field = template().fields.find((f) => f.key === key);
     if (!field || !state.record) return;
     const from = state.record.values[key];
     const to = coerceFieldValue(field, raw);
     state.record.values[key] = to;
     state.record.meta[key] = meta;
-    audit(state.record, [auditEntry({ type: AUDIT_TYPES.fieldChanged, at: now(), actor: actor(), field: key, from, to, source: meta.source })]);
+    audit(state.record, [auditEntry({ type: AUDIT_TYPES.fieldChanged, at: now(), actor: actor(), field: key, from, to, source: meta.source, note })]);
     saveSoon();
+  }
+
+  // ---------- translating dictated answers ----------
+  const draftKey = (rec, key) => `${rec.record_id}:${key}`;
+  const dateDraft = (rec, key) => dateDrafts.get(draftKey(rec, key));
+
+  /** Text to keep in an input while the stored value can't show it yet (number being converted, date being entered). */
+  function heldAnswers() {
+    const rec = state.record;
+    if (!rec) return {};
+    const held = Object.fromEntries([...conversions].filter(([, j]) => j.rec === rec && j.isNumber).map(([k, j]) => [k, j.raw]));
+    for (const f of template().fields) {
+      if (f.type === 'date' && dateDraft(rec, f.key) !== undefined) held[f.key] = dateDraft(rec, f.key);
+    }
+    return held;
+  }
+
+  /** On leaving a date box: show a readable date as DD/MM/YYYY, otherwise keep the text and say what's needed. */
+  function settleDate(key) {
+    const rec = state.record;
+    const raw = dateDraft(rec, key);
+    if (raw === undefined || conversions.has(key)) return;
+    if (rec.values[key] || !raw.trim()) dateDrafts.delete(draftKey(rec, key));
+    else toast('Use DD/MM/YYYY, for example 05/03/1990.', 5000);
+  }
+
+  function dropConversion(key) {
+    win.clearTimeout(conversions.get(key)?.timer);
+    conversions.delete(key);
+  }
+
+  /** Called on every edit of a text or number input. Decides whether the new text must be converted to English. */
+  function onFieldTyped(key, raw) {
+    const field = template().fields.find((f) => f.key === key);
+    if (!field) return;
+    const dictated = state.dictatingKey === key || Boolean(conversions.get(key)?.dictated);
+    dropConversion(key); // a newer edit makes any pending or running conversion stale
+    const text = String(raw).trim();
+    const isNumber = field.type === 'number';
+    const isDate = field.type === 'date';
+    let date = null;
+    if (isDate) {
+      date = parseDate(text);
+      dateDrafts.set(draftKey(state.record, key), String(raw));
+      if (date && state.dictatingKey === key) state.dictatingKey = null;
+    }
+    setFieldValue(key, isDate ? date || '' : raw);
+    // Plain English typed by hand is never rewritten. Digits and separators are a date still being typed.
+    let needed = isNumber ? !Number.isFinite(Number(text)) : dictated || needsEnglish(text);
+    if (isDate) needed = !date && !/^[\d\s/.\-]*$/.test(text) && needed;
+    if (!text || !needed) return;
+    const job = { rec: state.record, field, raw: text, isNumber, isDate, dictated, promise: null, timer: null };
+    job.timer = win.setTimeout(() => void runConversion(key), CONVERT_DELAY_MS);
+    conversions.set(key, job);
+  }
+
+  function runConversion(key) {
+    const job = conversions.get(key);
+    if (!job) return Promise.resolve();
+    if (job.promise) return job.promise;
+    win.clearTimeout(job.timer);
+    if (state.dictatingKey === key) state.dictatingKey = null;
+    job.promise = convertAnswer(key, job);
+    return job.promise;
+  }
+
+  async function convertAnswer(key, job) {
+    const isStale = () => conversions.get(key) !== job || state.record !== job.rec;
+    let english = null;
+    let via = 'server';
+    try {
+      toast('Converting to English...');
+      let accept;
+      if (job.isNumber) accept = (out) => parseEnglishNumber(out) !== null;
+      if (job.isDate) accept = (out) => parseDate(out) !== null;
+      ({ text: english, via } = await convertToEnglish({ browser: browserTranslator, accept, online: isOnline(),
+        endpoint: translateEndpoint(extractEndpoint()), text: job.raw, fieldType: job.field.type, fetchImpl }));
+    } catch (err) {
+      logger.warn('translate.failed', { recordId: job.rec.record_id, field: key, error: err });
+    }
+    if (isStale()) return;
+    conversions.delete(key);
+    let value = english;
+    if (english !== null && job.isNumber) value = parseEnglishNumber(english);
+    if (english !== null && job.isDate) value = parseDate(english);
+    const original = `dictated: ${job.raw}`;
+    // `manual` stops a later Extract from overwriting this answer.
+    if (value !== null) {
+      const source = via === 'browser' ? 'local' : 'server'; // the audit trail shows where it was converted
+      setFieldValue(key, value, { confidence: 0.9, source, manual: true, converted: true }, original);
+      if (job.isDate) dateDrafts.delete(draftKey(job.rec, key));
+      toast(job.isDate ? `Date saved: ${formatDate(value)}` : `Saved in English: ${value}`);
+    } else {
+      // Keep the original words (a number field stays empty) and flag it for review.
+      const isText = !job.isNumber && !job.isDate;
+      job.rec.meta[key] = { confidence: 0.3, source: 'typed', manual: true, needsTranslation: isText };
+      audit(job.rec, [auditEntry({ type: AUDIT_TYPES.fieldChanged, at: now(), actor: actor(), field: key,
+        from: '', to: job.rec.values[key], source: 'rule', note: `not converted to English; ${original}` })]);
+      saveSoon();
+      let problem = "Couldn't convert to English. Kept your words and flagged it for review.";
+      if (job.isNumber) problem = `Couldn't read a number from "${job.raw}". Type it in digits.`;
+      if (job.isDate) problem = `Couldn't read a date from "${job.raw}". Use DD/MM/YYYY.`;
+      toast(problem, 5000);
+    }
+    render();
+  }
+
+  /**
+   * Before submitting: finish pending conversions, then convert any text still in another script
+   * (including answers from the on-device extractor). Failures never block submission.
+   * @returns {Promise<string[]>} labels of answers that are still not in English
+   */
+  async function finishConversions(rec) {
+    await Promise.all([...conversions.keys()].map(runConversion));
+    const remaining = () => activeFields(template(), rec.values)
+      .filter((f) => (f.type === 'text' || f.type === 'summary') && needsEnglish(rec.values[f.key]));
+    await Promise.all(remaining().map((f) => {
+      conversions.set(f.key, { rec, field: f, raw: rec.values[f.key], isNumber: false, dictated: false, promise: null, timer: null });
+      return runConversion(f.key);
+    }));
+    return remaining().map((f) => f.label);
   }
 
   // ---------- recording ----------
@@ -319,11 +452,16 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       render();
     }
     const adapter = activeAdapter();
-    const hint = adapter.id === 'manual' ? 'Manual input selected in Settings. Type below or tap a cached phrase.' : adapter.id === 'webspeech' ? speechHint() : '';
+    const hint = adapter.id === 'manual' ? 'Manual input selected in Settings. Type below or tap a cached phrase.'
+      : adapter.id === 'wispr' ? WISPR_HINT
+        : adapter.id === 'webspeech' ? speechHint() : '';
     if (hint) {
-      state.messages = [{ kind: 'warn', mic: true, en: hint }, ...state.messages.filter((m) => !m.mic)];
+      const kind = adapter.id === 'wispr' ? 'info' : 'warn';
+      state.messages = [{ kind, mic: true, en: hint }, ...state.messages.filter((m) => !m.mic)];
       render();
-      $('[data-input="transcript"]')?.focus();
+      const box = $('[data-input="transcript"]');
+      box?.focus();
+      box?.setSelectionRange(box.value.length, box.value.length); // dictation appends rather than prepends
       return;
     }
     const rec = state.record;
@@ -366,6 +504,22 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   }
 
   function fieldMic(key) {
+    const chosen = activeAdapter();
+    if (chosen.id === 'wispr' || chosen.id === 'manual') {
+      // Never open the browser microphone here: Wispr Flow types into the focused input itself.
+      const input = $('[data-input="field"][data-key="' + key + '"]');
+      if (input) {
+        if (chosen.id === 'wispr') state.dictatingKey = key;
+        // Within this click, so the browser may download its translation model if it hasn't yet.
+        void browserTranslator.prepare(settings.get().lang === 'mr-IN' ? 'mr' : 'hi');
+        input.focus();
+        input.select(); // a re-spoken answer replaces the old one
+        toast(chosen.id === 'wispr' ? WISPR_FIELD_HINT : 'Manual input selected in Settings. Type the answer.', 5000);
+      } else {
+        toast('Tap the right option below.', 4000);
+      }
+      return;
+    }
     const adapter = speech.webSpeech;
     if (state.fieldRecording === key) {
       adapter.stop();
@@ -396,6 +550,13 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       onEnd: (text) => {
         state.fieldRecording = null;
         const said = text || last;
+        if (said && template().fields.find((f) => f.key === key)?.type === 'date') {
+          state.dictatingKey = key;
+          onFieldTyped(key, said);
+          void runConversion(key);
+          render();
+          return;
+        }
         const result = said ? extractAll(said, template(), { onlyKeys: [key], single: true })[key] : null;
         if (result) {
           setFieldValue(key, result.value, { confidence: result.confidence, source: 're-spoken' });
@@ -477,15 +638,38 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       return;
     }
     settings.cachePhrase(rec.transcript);
-    const found = extractAll(rec.transcript, t);
+
+    // Sarvam (via the backend) is the primary extractor when online; on-device regex is the fallback.
+    let found = null;
+    let source = 'voice';
+    let remoteIssues = [];
+    const endpoint = extractEndpoint();
+    if (endpoint && isOnline() && fetchImpl) {
+      state.verifying = true;
+      state.messages = []; // the disabled button already shows that work is in progress
+      render();
+      try {
+        const remote = await extractRemote({ endpoint, transcript: rec.transcript, template: t, fetchImpl });
+        found = remote.found;
+        remoteIssues = remote.issues;
+        source = 'llm';
+      } catch (err) {
+        logger.warn('extract.remote_failed', { recordId: rec.record_id, error: err });
+      } finally {
+        state.verifying = false;
+      }
+      if (state.record !== rec) return;
+    }
+    if (!found) found = extractAll(rec.transcript, t);
+
     const before = { ...rec.values };
     const notes = {};
     const corrections = [];
     for (const [key, r] of Object.entries(found)) {
       const source = rec.meta[key]?.source;
-      if (source === 'typed' || source === 're-spoken') continue; // never overwrite a manual fix
+      if (source === 'typed' || source === 're-spoken' || rec.meta[key]?.manual) continue; // never overwrite a manual fix
       rec.values[key] = r.value;
-      rec.meta[key] = { confidence: r.confidence, source: 'voice', corrected: Boolean(r.corrected) };
+      rec.meta[key] = { confidence: r.confidence, source, corrected: Boolean(r.corrected) };
       if (r.corrected) {
         corrections.push({ field: t.fields.find((f) => f.key === key), value: r.value });
         notes[key] = 'self-correction heard';
@@ -494,15 +678,17 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     audit(rec, [
       auditEntry({ type: AUDIT_TYPES.extracted, at: now(), actor: actor(), note:
         `${activeFields(t, rec.values).filter((f) => found[f.key]).length} of ${activeFields(t, rec.values).length} answers found` }),
-      ...diffValues(before, rec.values, { at: now(), actor: actor(), source: 'voice', notes }),
+      ...diffValues(before, rec.values, { at: now(), actor: actor(), source, notes }),
     ]);
     await saveNow();
     state.verifying = true;
     state.messages = [{ kind: 'info', en: 'Saved locally - verifying answers...', hi: 'फ़ोन में सेव हो गया - जाँच हो रही है।' }];
     render();
 
-    const verify = (r) => verifyWithAgent({ record: r, template: t, endpoint: settings.get().llmEndpoint, online: isOnline(), fetchImpl, logger });
-    let agentIssues = [];
+    // If Sarvam already read this transcript, gap-filling stays on-device rather than calling it again.
+    const verifyEndpoint = source === 'llm' ? '' : settings.get().llmEndpoint;
+    const verify = (r) => verifyWithAgent({ record: r, template: t, endpoint: verifyEndpoint, online: isOnline(), fetchImpl, logger });
+    let agentIssues = [...remoteIssues];
     try {
       const result = await runVerificationLoop({ record: rec, template: t, verify });
       const filled = diffValues(rec.values, result.values, { at: now(), actor: actor() })
@@ -510,7 +696,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       audit(rec, filled);
       rec.values = result.values;
       rec.meta = result.meta;
-      agentIssues = result.issues;
+      agentIssues.push(...result.issues);
       await saveNow();
     } catch (err) {
       handleError(err, 'verify.failed', { recordId: rec.record_id });
@@ -530,6 +716,22 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     state.submitting = true;
     render();
     try {
+      const untranslated = await finishConversions(rec);
+      if (state.record !== rec) return;
+      // Checked after conversions finish, since one that fails can leave a required answer empty.
+      const unanswered = missingRequired(template(), pruneIrrelevant(template(), rec.values).values);
+      if (unanswered.length) {
+        toast(`Answer all required questions to submit. Missing: ${unanswered.map((f) => f.label).join(', ')}`, 6000);
+        return;
+      }
+      if (untranslated.length) toast(`Submitting with answers not in English: ${untranslated.join(', ')}`, 5000);
+      const badDates = activeFields(template(), rec.values)
+        .filter((f) => f.type === 'date' && !rec.values[f.key] && dateDraft(rec, f.key)?.trim());
+      if (badDates.length) toast(`Submitting without a date for: ${badDates.map((f) => f.label).join(', ')}`, 5000);
+      const warnings = [
+        ...(untranslated.length ? [`submitted without English: ${untranslated.join(', ')}`] : []),
+        ...badDates.map((f) => `unreadable date left empty: ${f.label} ("${dateDraft(rec, f.key)}")`),
+      ];
       win.clearTimeout(saveTimer);
       const { values: kept, removed } = pruneIrrelevant(template(), rec.values);
       if (removed.length) {
@@ -538,8 +740,10 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
         rec.values = kept;
         for (const k of removed) delete rec.meta[k];
       }
-      audit(rec, [auditEntry({ type: AUDIT_TYPES.completed, at: now(), actor: actor() })]);
+      audit(rec, [auditEntry({ type: AUDIT_TYPES.completed, at: now(), actor: actor(),
+        note: warnings.join('; ') || undefined })]);
       state.record = await repo.enqueue(rec);
+      for (const f of template().fields) dateDrafts.delete(draftKey(rec, f.key));
       if (settings.get().lastDraftId === rec.record_id) settings.update({ lastDraftId: null });
       state.completed = { id: rec.record_id, status: SYNC_STATUS.queued };
       logger.info('survey.completed', { recordId: rec.record_id });
@@ -610,7 +814,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       render();
     },
     start: () => startNewSurvey(),
-    resume: () => resumeDraft(),
+    resume: (el) => resumeDraft(el.dataset.id),
     sync: () => syncAll(),
     consent: () => {
       state.record.consent = true;
@@ -624,13 +828,6 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       audit(state.record, [auditEntry({ type: AUDIT_TYPES.consent, at: now(), actor: actor(), notes: 'voice declined, typed only' })]);
       render();
       return saveNow();
-    },
-    'set-lang': (el) => {
-      settings.update({ lang: el.dataset.lang });
-      if (state.recording) {
-        stopRecording();
-        startRecording();
-      } else render();
     },
     mic: () => (state.recording ? stopRecording() : startRecording()),
     sample: (el) => {
@@ -984,7 +1181,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
         saveSoon();
         break;
       case 'field':
-        setFieldValue(el.dataset.key, el.value);
+        onFieldTyped(el.dataset.key, el.value);
         el.closest('.field')?.classList.toggle('empty', isEmpty(state.record.values[el.dataset.key]));
         refreshMissing();
         break;
@@ -1006,8 +1203,12 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       if (el.dataset?.input === 'adapter') settings.update({ adapter: el.value });
       else if (el.dataset?.input === 'llm') {
         settings.update({ llmEndpoint: el.value });
-        toast(el.value.trim() ? 'Verification endpoint saved.' : 'Using on-device verifier.');
-      } else if (el.dataset?.input === 'field') render();
+        toast(el.value.trim() ? 'Extraction endpoint saved.' : "Using this server's extractor.");
+      } else if (el.dataset?.input === 'field') {
+        void runConversion(el.dataset.key); // leaving the field converts straight away
+        settleDate(el.dataset.key);
+        render();
+      }
       else if (el.dataset?.input === 'sup-days') {
         state.supervisor.days = Number(el.value) || 7;
         void loadSupervisorReport();

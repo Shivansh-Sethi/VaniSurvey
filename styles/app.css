@@ -97,7 +97,7 @@ h1, h2 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
 .hero { display: flex; align-items: center; gap: 18px; background: linear-gradient(135deg, #f3fbf8, #ffffff); border: 1.5px solid #bfe3d5; }
 .hero-icon { width: 58px; height: 58px; border-radius: 16px; background: var(--p); color: #fff; display: grid; place-items: center; flex-shrink: 0; }
 .hero-body { flex: 1; min-width: 0; } .hero-body h2 { font-size: 17px; } .hero-body p { margin: 4px 0 0; }
-.resume { flex-shrink: 0; }
+.drafts { flex-shrink: 0; }
 .resume-ctc { margin-bottom: 2px; }
 .resume-ctc small { display: block; font-size: 11px; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-muted); margin-bottom: 4px; }
 .resume-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
@@ -137,9 +137,6 @@ h1, h2 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
 
 /* Mic */
 .mic-card { text-align: center; padding: 24px 18px; }
-.lang-seg { display: flex; gap: 4px; background: var(--surface-alt); padding: 4px; border-radius: 12px; }
-.lang-seg button { flex: 1; border: 0; background: transparent; padding: 8px 10px; border-radius: 9px; font-size: 13px; font-weight: 700; color: var(--ink-muted); cursor: pointer; }
-.lang-seg button.on { background: #fff; color: var(--ink); box-shadow: 0 1px 4px rgba(0, 0, 0, .08); }
 .mic-wrap { position: relative; width: 128px; height: 128px; margin: 18px auto 12px; display: grid; place-items: center; }
 .ring { position: absolute; inset: 24px; border-radius: 50%; background: rgba(185, 28, 28, .16); }
 .mic-wrap.rec .ring { background: rgba(185, 28, 28, .18); }
@@ -308,6 +305,7 @@ h1, h2 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
 .chip-btn.on { background: var(--series-2); color: #fff; }
 .read-next { margin-top: 12px; font-size: 13px; }
 .read-next.on { background: var(--series-2); }
+.required-tag { display: inline-block; font-size: 11px; font-weight: 700; color: #b91c1c; background: #fee2e2; padding: 2px 8px; border-radius: 6px; margin-right: 6px; }
 .followup-tag { display: inline-block; font-size: 11px; font-weight: 700; color: #92400e; background: #fef3c7; padding: 2px 8px; border-radius: 6px; font-style: normal; }
 
 /* Sign-in / setup */
@@ -699,8 +697,11 @@ input:focus, textarea:focus, select:focus {
 .waveform { display: block; width: 100%; height: 52px; margin: 10px 0 6px; }
 .card-actions { flex-wrap: wrap; }
 .card-actions .btn { min-height: 42px; }
-.resume .prog-wrap { margin: 12px 0 14px; }
-.resume > .btn { width: 100%; }
+.drafts .resume-list { list-style: none; padding: 0; margin: 0; max-height: 360px; overflow-y: auto; }
+.drafts .resume-item { cursor: default; }
+.drafts .tpl-ic { flex-shrink: 0; }
+.draft-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.drafts .resume-item .btn { flex-shrink: 0; }
 .rec-kv { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; padding: 14px 16px; border: 1px solid #e2eae5; border-radius: 12px; background: #fff; }
 .rec-kv span { color: var(--ink-muted); font-size: 13px; }
 .rec-kv b { font-variant-numeric: tabular-nums; }
