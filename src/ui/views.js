@@ -54,7 +54,10 @@ export function renderShell(vm, { title, sub = '', body }) {
   <div class="brand"><div class="logo">${icon('mic', 20)}</div><div><b>VaniSurvey</b><small>Voice-first field survey</small></div></div>
   <nav class="primary-nav ${isSupervisor ? 'supervisor-nav' : 'field-nav'}"><button class="nav ${vm.screen === 'home' ? 'on' : ''}" data-action="nav-home">${icon('home', 18)} Dashboard</button>
   <button class="nav" data-action="nav-start">${icon('plus', 18)} New survey</button>
-  ${isSupervisor ? `<button class="nav ${vm.screen.startsWith('supervisor') ? 'on' : ''}" data-action="nav-supervisor">${icon('users', 18)} Supervisors</button>` : ''}</nav>
+  <button class="nav ${vm.screen === 'drafts' ? 'on' : ''}" data-action="nav-drafts">${icon('save', 18)} Draft forms</button>
+  ${isSupervisor ? `<button class="nav ${['supervisor', 'supervisor-record'].includes(vm.screen) ? 'on' : ''}" data-action="nav-supervisor">${icon('chart', 18)} Reports</button>
+  <button class="nav ${vm.screen === 'supervisor-forms' ? 'on' : ''}" data-action="nav-forms">${icon('doc', 18)} Survey forms</button>
+  ` : ''}<button class="nav ${['supervisor-flagged', 'enumerator-flagged'].includes(vm.screen) ? 'on' : ''}" data-action="nav-flagged">${icon('alert', 18)} Flagged items</button></nav>
   ${idx >= 0 ? `<div class="side-sec"><div class="side-lbl">Survey progress</div><ol class="vsteps">${steps}</ol></div>` : ''}
   <div class="cur-rec">${rec ? `<div class="side-sec"><div class="side-lbl">Active record</div><b>${esc(rec.record_id)}</b><small>${esc(vm.template.name)}</small></div>` : ''}</div>
   <div class="side-foot">${vm.user ? `<div class="user-chip"><span class="avatar-sm">${esc(vm.user.name.trim()[0] || '?')}</span><div><b>${esc(vm.user.name)}</b><small>${esc(vm.user.id)} · ${esc(vm.user.role)}</small></div></div>` : ''}
@@ -63,7 +66,7 @@ export function renderShell(vm, { title, sub = '', body }) {
     <small>Click to simulate network loss</small></div>
 </aside>
 <div class="content">
-  <div class="topbar">${!['home', 'supervisor', 'supervisor-forms', 'supervisor-team'].includes(vm.screen) ? `<button class="icon-btn" data-action="back" aria-label="Back">${icon('back', 18)}</button>` : ''}
+  <div class="topbar">${!['home', 'drafts', 'supervisor', 'supervisor-forms', 'supervisor-team', 'supervisor-flagged', 'enumerator-flagged'].includes(vm.screen) ? `<button class="icon-btn" data-action="back" aria-label="Back">${icon('back', 18)}</button>` : ''}
     <div class="tb-title"><h1>${esc(title)}</h1>${sub ? `<div class="sub">${esc(sub)}</div>` : ''}</div></div>
   ${workflow}
   <div class="page">${vm.storageWarning ? message({ kind: 'warn', en: vm.storageWarning }) : ''}${body}</div>
@@ -102,7 +105,7 @@ function todayTable(vm) {
     const t = vm.templateOf(r.survey_template_id);
     const [ic, fg, bg] = templateIcon(t.id);
     const who = r.title || r.values?.[t.fields[0].key] || '-';
-    return `<tr><td class="mono">${esc(r.record_id)}</td><td>${esc(who)}</td>
+    return `<tr><td class="mono">${esc(r.record_id)}${r.demo ? '<small class="src-tag">demo data</small>' : ''}</td><td>${esc(who)}</td>
       <td><div class="t-survey"><span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 16)}</span>${esc(t.name)}</div></td>
       <td>${badge(r.sync_status)}${r.conflict_note ? `<small class="ri-note">${esc(r.conflict_note)}</small>` : ''}</td></tr>`;
   });
@@ -166,6 +169,26 @@ export function renderHome(vm) {
   const greet = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
   const date = vm.now.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   return renderShell(vm, { title: `Namaste, ${operatorName || 'there'}`, sub: `${greet} · ${date}`, body }); /* [unclear] */
+}
+
+export function renderDrafts(vm) {
+  const rows = vm.drafts.map((draft) => {
+    const t = vm.templateOf(draft.survey_template_id);
+    const [ic, fg, bg] = templateIcon(t.id);
+    const fields = activeFields(t, draft.values || {});
+    const answered = fields.filter((f) => !isEmpty(draft.values?.[f.key])).length;
+    const progress = fields.length ? Math.round((answered / fields.length) * 100) : 0;
+    const updated = Number.isFinite(draft.updated_at) ? new Date(draft.updated_at).toLocaleString() : 'Saved on this device';
+    return `<article class="card draft-card">
+      <div class="draft-card-main"><span class="tpl-ic" style="color:${fg};background:${bg}">${icon(ic, 20)}</span>
+        <div class="draft-card-info"><b>${esc(draft.record_id)}</b><span>${esc(t.name)}</span><small>${esc(draft.enumerator_id || 'Unassigned')} · Updated ${esc(updated)}</small></div></div>
+      <div class="draft-card-progress"><span>${answered}/${fields.length} answered</span><div class="prog-wrap"><span class="prog-bar" style="width:${progress}%"></span></div></div>
+      <button class="btn pri sm" data-action="resume" data-id="${esc(draft.record_id)}">Resume draft ${icon('arrow', 16)}</button>
+    </article>`;
+  }).join('');
+  const body = `<div class="card-head"><h2>Draft forms on this device</h2><span class="small">${vm.drafts.length}</span></div>
+    ${rows ? `<div class="draft-list">${rows}</div>` : `<div class="empty-state">${icon('save', 30)}<div>No draft forms saved yet</div><small>Start a survey and it will appear here automatically.</small></div>`}`;
+  return renderShell(vm, { title: 'Draft forms', sub: 'Continue surveys saved on this device', body });
 }
 
 function speakButton(key, label, speakingKey, cls = 'fspk') {
@@ -262,6 +285,7 @@ export function renderFieldInput(field, value, held) {
 
 export function renderVerify(vm) {
   const rec = vm.record;
+  const correction = Boolean(rec.correction_started_at);
   const fields = activeFields(vm.template, rec.values).map((f, i) => {
     const val = rec.values[f.key];
     const meta = rec.fieldRecording === f.key;
@@ -282,16 +306,17 @@ export function renderVerify(vm) {
       ${renderMissing(vm.template, rec, { speakingKey: vm.speakingKey, tts: vm.ttsAvailable })}
       ${messageList(vm.messages.filter((m) => m.kind !== 'info'))}
       <div class="card"><div class="card-head"><h2>Review</h2><span class="badge saved" data-ref="saved">${esc(vm.savedLabel)}</span></div>
-        <div class="small" style="margin-top:14px">Click an option, type a value, or use the mic on any question to re-speak it. Every change is saved on the device.</div>
-        <button class="btn pri" data-action="to-submit">Confirm answers ${icon('arrow', 18)}</button>
+        <div class="small" style="margin-top:14px">${correction ? 'Update the flagged answers below. This correction keeps the original survey ID and audit history.' : 'Click an option, type a value, or use the mic on any question to re-speak it. Every change is saved on the device.'}</div>
+        <button class="btn pri" data-action="to-submit">${correction ? 'Review update' : 'Confirm answers'} ${icon('arrow', 18)}</button>
         <button class="btn ghost" data-action="to-capture">${icon('back', 18)} Back to recordings</button>
       </div></div></div>`;
-  return renderShell(vm, { title: 'Verify answers', sub: `${rec.record_id} · ${vm.template.name}`, body });
+  return renderShell(vm, { title: correction ? 'Update flagged survey' : 'Verify answers', sub: `${rec.record_id} · ${vm.template.name}`, body });
 }
 
 export function renderSubmit(vm) {
   const rec = vm.record;
   const t = vm.template;
+  const correction = Boolean(rec.correction_started_at);
   const asked = activeFields(t, rec.values);
   const missing = asked.filter((f) => isEmpty(rec.values[f.key]));
   const c = vm.completed;
@@ -299,11 +324,13 @@ export function renderSubmit(vm) {
     const ok = c.status === SYNC_STATUS.synced;
     const body = `<div class="card done-card">
       <div class="done-ic ${ok ? 'ok' : 'q'}">${icon(ok ? 'check' : 'inbox', 40)}</div>
-      <h2>${ok ? 'Synced to server' : 'Saved in offline queue'}</h2>
-      <p class="small" style="margin-top:14px">${ok ? 'Local copy cleared to save device storage.' : 'Will sync automatically when the network returns, or use "Sync all now" on the dashboard.'}</p>
+      <h2>${correction ? (ok ? 'Correction synced' : 'Correction queued offline') : (ok ? 'Synced to server' : 'Saved in offline queue')}</h2>
+      <p class="small" style="margin-top:14px">${correction
+        ? (ok ? 'The existing survey was updated using the same record ID.' : 'Your update is safe on this device and will sync automatically when the network returns.')
+        : (ok ? 'Local copy cleared to save device storage.' : 'Will sync automatically when the network returns, or use "Sync all now" on the dashboard.')}</p>
       ${c.note ? message({ kind: 'warn', en: c.note }) : ''}
       <div class="row"><button class="btn ghost" data-action="home">${icon('home', 18)} Dashboard</button><button class="btn pri" data-action="next">${icon('plus', 18)} Start next household</button></div></div>`;
-    return renderShell(vm, { title: 'Household complete', sub: `${rec.record_id} · ${t.name}`, body });
+    return renderShell(vm, { title: correction ? 'Correction complete' : 'Household complete', sub: `${rec.record_id} · ${t.name}`, body });
   }
   const rows = asked
     .map((f) => `<div class="sum-row"><span>${esc(f.label)}${f.required && isEmpty(rec.values[f.key]) ? ' <span class="required-tag">Required</span>' : ''}</span><b class="${isEmpty(rec.values[f.key]) ? 'mut' : ''}">${isEmpty(rec.values[f.key]) ? 'Not answered' : esc(f.type === 'date' ? formatDate(rec.values[f.key]) : rec.values[f.key])}</b></div>`)
@@ -318,10 +345,12 @@ export function renderSubmit(vm) {
   const body = `<div class="grid sub-grid">
     <div class="card"><div class="card-head"><h2>Answers</h2><span class="small">${asked.length - missing.length}/${asked.length} answered</span></div>${rows}</div>
     <div class="col sticky">
-      <div class="card"><h2>Complete household</h2>
+      <div class="card"><h2>${correction ? 'Update household' : 'Complete household'}</h2>
         ${status}
-        <div class="small" style="margin-bottom:14px">${vm.online ? 'You are online: the survey will sync right away and the local copy will be cleared.' : 'You are offline: the survey goes to the offline queue and syncs when the network returns.'}</div>
-        <div class="submit-actions"><button class="btn pri" data-action="complete" ${vm.submitting || blocking.length ? 'disabled' : ''}>${icon('check', 20)} ${vm.online ? 'Complete & sync' : 'Complete (queue offline)'}</button>
+        <div class="small" style="margin-bottom:14px">${correction
+          ? 'Your update will replace the previous answers while keeping this survey ID and its audit history.'
+          : (vm.online ? 'You are online: the survey will sync right away and the local copy will be cleared.' : 'You are offline: the survey goes to the offline queue and syncs when the network returns.')}</div>
+        <div class="submit-actions"><button class="btn pri" data-action="complete" ${vm.submitting || blocking.length ? 'disabled' : ''}>${icon('check', 20)} ${correction ? (vm.online ? 'Update & sync' : 'Queue update offline') : (vm.online ? 'Complete & sync' : 'Complete (queue offline)')}</button>
           <button class="btn ghost" data-action="to-verify">${icon('back', 18)} Edit answers</button></div>
       </div>
       <div class="card"><div class="card-head"><h2>Change history</h2><span class="small">${(rec.audit || []).length} entries</span></div>${renderAuditTimeline(rec.audit, t, { limit: 8 })}</div>

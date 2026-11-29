@@ -47,6 +47,7 @@ export function toSyncedSummary(record, { now = Date.now(), conflictNote = '' } 
     completed_at: record.completed_at,
     synced_at: now,
     conflict_note: conflictNote,
+    ...(record.demo ? { demo: true } : {}),
   };
 }
 
@@ -77,6 +78,29 @@ export function createRecordRepository(store, { clock = () => Date.now() } = {})
       await store.put(STORES.records, summary);
       await store.delete(STORES.queue, record.record_id);
       return summary;
+    },
+    async seedDemoSummaries(summaries) {
+      if (!Array.isArray(summaries) || summaries.some((r) => !r?.record_id || !r.demo || r.sync_status !== SYNC_STATUS.synced)) {
+        throw new ValidationError('invalid demo summaries');
+      }
+      if (summaries.length) {
+        const [first, last] = await Promise.all([
+          store.get(STORES.records, summaries[0].record_id),
+          store.get(STORES.records, summaries[summaries.length - 1].record_id),
+        ]);
+        if (first?.demo && last?.demo) return 0;
+      }
+      const existing = await store.getAll(STORES.records);
+      if (existing.some((record) => !record.demo)) return 0;
+      const ids = new Set(existing.map((record) => record.record_id));
+      let added = 0;
+      for (const summary of summaries) {
+        if (ids.has(summary.record_id)) continue;
+        await store.put(STORES.records, summary);
+        ids.add(summary.record_id);
+        added++;
+      }
+      return added;
     },
     async dashboard(date = todayString(new Date(clock()))) {
       const all = await store.getAll(STORES.records);

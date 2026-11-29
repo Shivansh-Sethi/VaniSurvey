@@ -31,8 +31,8 @@ function mulberry32(seed) {
 const DEMO_ENUMERATORS = ['ASHA-0423 Sunita', 'ANM-0117 Rekha', 'ENUM-0350 Arjun', 'ENUM-0412 Farah'];
 
 /**
- * Generates synthetic, clearly fake synced records across the last `days` days so the supervisor
- * dashboard can be demonstrated on a fresh device. Contains no real respondent data.
+ * Generates clearly fake records used to populate a new-device dashboard and supervisor walkthrough.
+ * Contains no real respondent data.
  */
 export function generateDemoRecords({ now = Date.now, days = 7, count = 42, seed = 7 } = {}) {
   const rand = mulberry32(seed);
@@ -80,6 +80,7 @@ export function generateDemoRecords({ now = Date.now, days = 7, count = 42, seed
       survey_template_id: template.id,
       enumerator_id: enumerator,
       sync_status: 'Synced',
+      date: new Date(completedAt).toISOString().slice(0, 10),
       consent_flag: true,
       values,
       meta,
