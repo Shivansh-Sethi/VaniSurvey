@@ -1,0 +1,1089 @@
+// Generated with qStack
+import { SAMPLES, getTemplate, listTemplates, optionLabels } from '../config/templates.js';
+import { EXAMPLE_FORM, importFormFile } from '../core/xlsform.js';
+import { writeXlsx } from '../core/xlsx.js';
+import { ROLES } from '../data/auth.js';
+import { extractAll } from '../core/extractor.js';
+import { buildFeedback, checkRecord, runVerificationLoop, verifyWithAgent } from '../core/verifier.js';
+import { SYNC_STATUS, newDraft } from '../data/records.js';
+import { StorageError, ValidationError, toUserMessage } from '../lib/errors.js';
+import { isEmpty } from '../lib/html.js';
+import { pickAdapter, speechErrorMessage, speechUnavailableReason } from '../speech/adapters.js';
+import { renderLeaveDialog, renderMissing } from './views.js';
+import { renderScreen } from './screens.js';
+import { promptFor } from '../config/prompts.js';
+import { createSpeaker } from '../speech/tts.js';
+import { AUDIT_TYPES, appendAudit, auditEntry, diffValues } from '../core/audit.js';
+import { buildSupervisorReport, flagRecord, recordMetrics } from '../core/analytics.js';
+import { activeFields, pruneIrrelevant } from '../core/relevance.js';
+
+const SAVE_DEBOUNCE_MS = 250;
+const TOAST_MS = 2800;
+const MAX_TEXT_LENGTH = 300;
+const WAVE_BARS = 48;
+
+/**
+ * Wires state, rendering and user actions for the VaniSurvey web console.
+ * All side-effecting dependencies are injected so the controller can run against fakes.
+ * @param {{ root: HTMLElement, overlay: HTMLElement, win: Window, repo: object, settings: object, syncService: object,
+ *   speech: { SR?: Function, webSpeech: object, adapters: object[] }, isOnline: () => boolean, logger: object,
+ *   fetchImpl?: Function, storageWarning?: string, now?: () => number }} deps
+ */
+export function createApp({ root, overlay, win, repo, settings, syncService, supervisorSource,
+  auth, templateStore, speech, tts = createSpeaker(), isOnline, logger, fetchImpl, storageWarning = '', now = Date.now }) {
+  const doc = win.document;
+  const state = {
+    screen: 'home',
+    record: null,
+    recording: false,
+    messages: [],
+    savedAt: null,
+    verifying: false,
+    submitting: false,
+    syncing: false,
+    modal: null,
+    today: [],
+    draft: null,
+    draftCount: 0,
+    fieldRecording: null,
+    completed: null,
+    storageWarning,
+    leaveTarget: 'home',
+    speakingKey: null,
+    user: null,
+    simulating: false,
+    sampleIndex: {},
+    auth: { error: '', busy: false, demoAccounts: null, lastId: '' },
+    admin: { importResult: null, importing: false, teamError: '', busy: false },
+    supervisor: { days: 7, templateId: 'all', enumeratorId: 'all', report: null, loading: false, detail: null, detailMetrics: null, detailFlags: [] },
+  };
+  let saveTimer = null;
+  let waveFrame = 0;
+  let toastTimer = null;
+
+  const actor = () => (state.user ? `${state.user.id} ${state.user.name}` : 'unassigned');
+  const audit = (rec, entries) => {
+    rec.audit = appendAudit(rec.audit, entries);
+  };
+  const template = () => getTemplate(state.record ? state.record.survey_template_id : settings.get().templateId);
+  const activeAdapter = () => pickAdapter(speech.adapters, settings.get().adapter);
+  const speechHint = () => speechUnavailableReason({ SpeechRecognition: speech.SR, secureContext: win.isSecureContext, online: isOnline() });
+  const $ = (sel) => root.querySelector(sel);
+
+  // ---------- feedback ----------
+  function toast(text, ms = TOAST_MS) {
+    let el = doc.querySelector('.toast');
+    if (!el) {
+      el = doc.createElement('div');
+      el.className = 'toast';
+      el.setAttribute('role', 'status');
+      doc.body.appendChild(el);
+    }
+    el.textContent = text;
+    win.clearTimeout(toastTimer);
+    toastTimer = win.setTimeout(() => el.remove(), ms);
+  }
+
+  function handleError(err, event, context = {}) {
+    logger.error(event, { ...context, error: err });
+    if (err instanceof StorageError) state.storageWarning = err.userMessage;
+    toast(toUserMessage(err), 5000);
+  }
+
+  // ---------- persistence ----------
+  async function persist() {
+    const rec = state.record;
+    if (!rec || rec.sync_status !== SYNC_STATUS.draft) return;
+    try {
+      const saved = await repo.saveDraft(rec);
+      rec.updated_at = saved.updated_at;
+      if (settings.get().lastDraftId !== rec.record_id) settings.update({ lastDraftId: rec.record_id });
+      state.savedAt = new Date(now());
+      state.storageWarning = storageWarning;
+      const label = $('[data-ref="saved"]');
+      if (label) label.textContent = savedLabel();
+    } catch (err) {
+      handleError(err, 'record.save_failed', { recordId: rec.record_id });
+    }
+  }
+
+  function saveSoon() {
+    win.clearTimeout(saveTimer);
+    saveTimer = win.setTimeout(() => void persist(), SAVE_DEBOUNCE_MS);
+  }
+
+  function saveNow() {
+    win.clearTimeout(saveTimer);
+    return persist();
+  }
+
+  const savedLabel = () =>
+    state.savedAt ? `Saved locally ${state.savedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '';
+
+  async function refreshDashboard() {
+    try {
+      const { today, drafts } = await repo.dashboard();
+      const lastId = settings.get().lastDraftId;
+      state.today = today;
+      state.draftCount = drafts.length;
+      state.draft = drafts.find((d) => d.record_id === lastId && (d.enumerator_id || 'unassigned') === actor()) || null;
+    } catch (err) {
+      handleError(err, 'dashboard.load_failed');
+    }
+  }
+
+  // ---------- rendering ----------
+  function samples() {
+    const t = template();
+    const bundled = [...(SAMPLES[t.id] || []), ...(t.samples || [])].map(({ label, text }) => ({ label, text, bundled: true }));
+    const cached = settings.cachedPhrases().map((text, i) => ({ label: `Cached #${i + 1}`, text }));
+    return [...bundled, ...cached];
+  }
+
+  function viewModel() {
+    return {
+      screen: state.screen,
+      record: state.record,
+      template: template(),
+      templates: listTemplates(),
+      allTemplates: listTemplates(),
+      user: state.user,
+      auth: { ...state.auth, demoHint: auth.listUsers().some((u) => u.id === 'SUP-001') },
+      admin: state.admin,
+      users: state.user?.role === ROLES.supervisor ? auth.listUsers() : [],
+      simulating: state.simulating,
+      hasBundledSample: Boolean(state.record) && samples().some((s) => s.bundled),
+      templateOf: getTemplate,
+      recording: state.recording,
+      messages: state.messages,
+      verifying: state.verifying,
+      submitting: state.submitting,
+      syncing: state.syncing,
+      fieldRecording: state.fieldRecording,
+      completed: state.completed,
+      savedLabel: savedLabel(),
+      online: isOnline(),
+      settings: settings.get(),
+      nextId: settings.peekRecordId(),
+      today: state.today,
+      draft: state.draft,
+      draftTemplate: state.draft && getTemplate(state.draft.survey_template_id),
+      draftCount: state.draftCount,
+      adapterOptions: speech.adapters.map((a) => ({ id: a.id, label: a.label, available: a.available() })),
+      adapterLabel: activeAdapter().label,
+      speechHint: speechHint(),
+      samples: samples(),
+      storageWarning: state.storageWarning,
+      supervisor: state.supervisor,
+      speakingKey: state.speakingKey,
+      ttsAvailable: tts.available(),
+      now: new Date(now()),
+    };
+  }
+
+  function render() {
+    const active = doc.activeElement;
+    const focus = active?.dataset?.input ? { input: active.dataset.input, key: active.dataset.key, start: active.selectionStart, end: active.selectionEnd } : null;
+    root.innerHTML = renderScreen(viewModel());
+    overlay.innerHTML = state.modal === 'leave' ? renderLeaveDialog() : '';
+    if (focus) {
+      const sel = `[data-input="${focus.input}"]${focus.key ? `[data-key="${focus.key}"]` : ''}`;
+      const el = root.querySelector(sel);
+      if (el) {
+        el.focus();
+        if (typeof focus.start === 'number' && el.setSelectionRange) el.setSelectionRange(focus.start, focus.end);
+      }
+    }
+    drawWave();
+  }
+
+  function refreshMissing() {
+    const panel = $('[data-ref="missing"]');
+    if (panel && state.record) panel.outerHTML = renderMissing(template(), state.record, { speakingKey: state.speakingKey, tts: tts.available() });
+  }
+
+  function drawWave() {
+    win.cancelAnimationFrame(waveFrame);
+    const frame = () => {
+      const canvas = $('[data-ref="wave"]');
+      const ctx = canvas?.getContext?.('2d');
+      if (!ctx) return;
+      canvas.width = canvas.clientWidth * 2;
+      canvas.height = 120;
+      const live = state.recording || state.simulating;
+      ctx.fillStyle = live ? '#0d7a5f' : '#d5ddd9';
+      const w = canvas.width / WAVE_BARS;
+      for (let i = 0; i < WAVE_BARS; i++) {
+        const level = live ? Math.abs(Math.sin(now() / 180 + i * 0.6)) * (0.4 + Math.random() * 0.6) : 0.07;
+        const h = Math.max(6, level * 110);
+        ctx.fillRect(i * w + 2, (120 - h) / 2, w - 4, h);
+      }
+      if (live) waveFrame = win.requestAnimationFrame(frame);
+    };
+    frame();
+  }
+
+  function setMicStatus(text) {
+    const el = $('[data-ref="mic-status"]');
+    if (el) el.textContent = text;
+  }
+
+  // ---------- navigation ----------
+  function go(screen) {
+    stopSpeaking();
+    if (screen !== 'home' && state.screen === 'home') win.history.pushState({ vs: 1 }, '');
+    state.screen = screen;
+    if (screen !== 'capture') state.messages = state.messages.filter((m) => m.kind !== 'info');
+    render();
+    win.scrollTo(0, 0);
+  }
+
+  const isCompleted = () => state.completed && state.record && state.completed.id === state.record.record_id;
+
+  function openLeaveDialog(target = 'home') {
+    state.leaveTarget = target;
+    state.modal = 'leave';
+    render();
+  }
+
+  async function goHome() {
+    stopSpeaking();
+    stopRecording();
+    await saveNow();
+    state.record = null;
+    state.modal = null;
+    state.completed = null;
+    state.messages = [];
+    state.screen = 'home';
+    await refreshDashboard();
+    render();
+  }
+
+  async function startNewSurvey() {
+    stopRecording();
+    await saveNow();
+    state.record = newDraft({ recordId: settings.nextRecordId(), templateId: settings.get().templateId, enumeratorId: actor(), now: now() });
+    state.messages = [];
+    state.savedAt = null;
+    state.completed = null;
+    state.modal = null;
+    await saveNow();
+    logger.info('survey.started', { recordId: state.record.record_id, templateId: state.record.survey_template_id });
+    go('capture');
+  }
+
+  async function resumeDraft() {
+    const id = settings.get().lastDraftId;
+    const record = id && (await repo.get(id));
+    if (!record || record.sync_status !== SYNC_STATUS.draft) {
+      toast('That draft is no longer on this device.');
+      await refreshDashboard();
+      render();
+      return;
+    }
+    state.record = record;
+    state.completed = null;
+    state.messages = [{ kind: 'info', en: `Resumed ${record.record_id}. Nothing was lost.`, hi: 'पिछला सर्वे वापस खुला, कुछ नहीं खोया।' }];
+    go(Object.values(record.values).some((v) => !isEmpty(v)) ? 'verify' : 'capture');
+  }
+
+  // ---------- field edits ----------
+  function coerceFieldValue(field, raw) {
+    if (field.type === 'number') {
+      if (raw === '' || raw === null || raw === undefined) return '';
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : '';
+    }
+    if (field.type === 'enum' || field.type === 'amount') {
+      if (!optionLabels(field).includes(raw)) throw new ValidationError(`Invalid option for ${field.key}`);
+      return raw;
+    }
+    return String(raw ?? '').slice(0, MAX_TEXT_LENGTH);
+  }
+
+  function setFieldValue(key, raw, meta = { confidence: 1, source: 'typed' }) {
+    const field = template().fields.find((f) => f.key === key);
+    if (!field || !state.record) return;
+    const from = state.record.values[key];
+    const to = coerceFieldValue(field, raw);
+    state.record.values[key] = to;
+    state.record.meta[key] = meta;
+    audit(state.record, [auditEntry({ type: AUDIT_TYPES.fieldChanged, at: now(), actor: actor(), field: key, from, to, source: meta.source })]);
+    saveSoon();
+  }
+
+  // ---------- recording ----------
+  function startRecording() {
+    if (state.speakingKey) {
+      stopSpeaking();
+      render();
+    }
+    const adapter = activeAdapter();
+    const hint = adapter.id === 'manual' ? 'Manual input selected in Settings. Type below or tap a cached phrase.' : adapter.id === 'webspeech' ? speechHint() : '';
+    if (hint) {
+      state.messages = [{ kind: 'warn', mic: true, en: hint }, ...state.messages.filter((m) => !m.mic)];
+      render();
+      $('[data-input="transcript"]')?.focus();
+      return;
+    }
+    const rec = state.record;
+    const base = rec.transcript ? `${rec.transcript} ` : '';
+    state.messages = state.messages.filter((m) => !m.mic);
+    state.recording = true;
+    render();
+    setMicStatus('Starting microphone... allow access if asked');
+    adapter.start({
+      lang: settings.get().lang,
+      onStatus: setMicStatus,
+      onText: (text) => {
+        if (state.record !== rec) return;
+        rec.transcript = base + text;
+        const ta = $('[data-input="transcript"]');
+        if (ta) ta.value = rec.transcript;
+        saveSoon();
+      },
+      onError: (code) => {
+        logger.warn('speech.error', { code });
+        state.recording = false;
+        state.messages = [{ kind: 'warn', mic: true, en: speechErrorMessage(code) }, ...state.messages.filter((m) => !m.mic)];
+        render();
+      },
+      onEnd: () => {
+        if (!state.recording) return;
+        state.recording = false;
+        saveSoon();
+        render();
+      },
+    });
+  }
+
+  function stopRecording() {
+    if (!state.recording) return;
+    state.recording = false;
+    for (const a of speech.adapters) a.stop();
+    saveSoon();
+    render();
+  }
+
+  function fieldMic(key) {
+    const adapter = speech.webSpeech;
+    if (state.fieldRecording === key) {
+      adapter.stop();
+      return;
+    }
+    const hint = speechHint();
+    if (hint) {
+      toast(hint, 5000);
+      $('[data-input="field"][data-key="' + key + '"]')?.focus();
+      return;
+    }
+    stopRecording();
+    stopSpeaking();
+    state.fieldRecording = key;
+    render();
+    let last = '';
+    adapter.start({
+      lang: settings.get().lang,
+      continuous: false,
+      onText: (t) => {
+        last = t;
+      },
+      onError: (code) => {
+        state.fieldRecording = null;
+        toast(speechErrorMessage(code), 5000);
+        render();
+      },
+      onEnd: (text) => {
+        state.fieldRecording = null;
+        const said = text || last;
+        const result = said ? extractAll(said, template(), { onlyKeys: [key], single: true })[key] : null;
+        if (result) {
+          setFieldValue(key, result.value, { confidence: result.confidence, source: 're-spoken' });
+          toast(`Updated: ${result.value}`);
+        } else {
+          toast("Didn't catch that. Tap the mic and say it again, or type.");
+        }
+        render();
+      },
+    });
+  }
+
+  // ---------- read question aloud ----------
+  let resumeAfterSpeech = null;
+
+  function finishSpeaking() {
+    state.speakingKey = null;
+    const resume = resumeAfterSpeech;
+    resumeAfterSpeech = null;
+    render();
+    resume?.();
+  }
+
+  function stopSpeaking() {
+    if (!state.speakingKey) return;
+    tts.cancel();
+    state.speakingKey = null;
+    resumeAfterSpeech = null;
+  }
+
+  /** Reads a question aloud. Recording pauses meanwhile so the app's voice is not transcribed as an answer. */
+  function speakQuestion(key) {
+    if (state.speakingKey === key) {
+      tts.cancel();
+      finishSpeaking();
+      return;
+    }
+    const field = template().fields.find((f) => f.key === key);
+    if (!field) return;
+    if (!tts.available()) {
+      toast('This browser cannot read aloud. Try Chrome on Android.');
+      return;
+    }
+    let prompt = promptFor(field, settings.get().lang);
+    if (prompt.lang === 'hi-IN' && tts.hasVoice('hi-IN') === false) {
+      prompt = promptFor(field, 'en-IN');
+      toast('No Hindi voice on this device, reading in English. Add Hindi under phone Settings -> Text-to-speech.', 5000);
+    }
+    tts.cancel();
+    const rec = state.record;
+    if (state.recording) {
+      stopRecording();
+      resumeAfterSpeech = () => {
+        if (state.record === rec && state.screen === 'capture' && !state.recording) startRecording();
+      };
+    } else {
+      resumeAfterSpeech = null;
+    }
+    state.speakingKey = key;
+    render();
+    logger.info('tts.question_read', { field: key, lang: prompt.lang });
+    tts.speak(prompt.text, prompt.lang, {
+      onEnd: finishSpeaking,
+      onError: (code) => {
+        logger.warn('tts.error', { code });
+        toast('Could not read the question aloud.');
+        finishSpeaking();
+      },
+    });
+  }
+
+  // ---------- extraction + verification ----------
+  async function runExtraction() {
+    stopRecording();
+    const rec = state.record;
+    const t = template();
+    if (!rec.transcript.trim()) {
+      toast('Record or type the conversation first.');
+      return;
+    }
+    settings.cachePhrase(rec.transcript);
+    const found = extractAll(rec.transcript, t);
+    const before = { ...rec.values };
+    const notes = {};
+    const corrections = [];
+    for (const [key, r] of Object.entries(found)) {
+      const source = rec.meta[key]?.source;
+      if (source === 'typed' || source === 're-spoken') continue; // never overwrite a manual fix
+      rec.values[key] = r.value;
+      rec.meta[key] = { confidence: r.confidence, source: 'voice', corrected: Boolean(r.corrected) };
+      if (r.corrected) {
+        corrections.push({ field: t.fields.find((f) => f.key === key), value: r.value });
+        notes[key] = 'self-correction heard';
+      }
+    }
+    audit(rec, [
+      auditEntry({ type: AUDIT_TYPES.extracted, at: now(), actor: actor(), note:
+        `${activeFields(t, rec.values).filter((f) => found[f.key]).length} of ${activeFields(t, rec.values).length} answers found` }),
+      ...diffValues(before, rec.values, { at: now(), actor: actor(), source: 'voice', notes }),
+    ]);
+    await saveNow();
+    state.verifying = true;
+    state.messages = [{ kind: 'info', en: 'Saved locally - verifying answers...', hi: 'फ़ोन में सेव हो गया - जाँच हो रही है।' }];
+    render();
+
+    const verify = (r) => verifyWithAgent({ record: r, template: t, endpoint: settings.get().llmEndpoint, online: isOnline(), fetchImpl, logger });
+    let agentIssues = [];
+    try {
+      const result = await runVerificationLoop({ record: rec, template: t, verify });
+      const filled = diffValues(rec.values, result.values, { at: now(), actor: actor() })
+        .map((e) => ({ ...e, source: result.meta[e.field]?.source || 'local' }));
+      audit(rec, filled);
+      rec.values = result.values;
+      rec.meta = result.meta;
+      agentIssues = result.issues;
+      await saveNow();
+    } catch (err) {
+      handleError(err, 'verify.failed', { recordId: rec.record_id });
+    } finally {
+      state.verifying = false;
+    }
+    if (state.record !== rec) return;
+    const check = checkRecord(rec, t);
+    state.messages = buildFeedback({ check: { ...check, issues: [...check.issues, ...agentIssues] }, corrections });
+    render();
+  }
+
+  // ---------- submit + sync ----------
+  async function completeSurvey() {
+    if (state.submitting) return;
+    const rec = state.record;
+    state.submitting = true;
+    render();
+    try {
+      win.clearTimeout(saveTimer);
+      const { values: kept, removed } = pruneIrrelevant(template(), rec.values);
+      if (removed.length) {
+        audit(rec, removed.map((field) => auditEntry({ type: AUDIT_TYPES.fieldChanged, at: now(), actor: actor(),
+          field, from: rec.values[field], to: '', source: 'rule', note: 'cleared: question no longer applies' })));
+        rec.values = kept;
+        for (const k of removed) delete rec.meta[k];
+      }
+      audit(rec, [auditEntry({ type: AUDIT_TYPES.completed, at: now(), actor: actor() })]);
+      state.record = await repo.enqueue(rec);
+      if (settings.get().lastDraftId === rec.record_id) settings.update({ lastDraftId: null });
+      state.completed = { id: rec.record_id, status: SYNC_STATUS.queued };
+      logger.info('survey.completed', { recordId: rec.record_id });
+      if (isOnline()) {
+        try {
+          const r = await syncService.syncOne(rec.record_id);
+          state.completed = { id: rec.record_id, status: SYNC_STATUS.synced, note: r.note };
+        } catch (err) {
+          logger.warn('sync.immediate_failed', { recordId: rec.record_id, error: err });
+          toast('Saved in the offline queue. Sync will retry automatically.');
+        }
+      }
+    } catch (err) {
+      handleError(err, 'survey.complete_failed', { recordId: rec.record_id });
+    } finally {
+      state.submitting = false;
+      render();
+    }
+  }
+
+  async function syncAll({ quiet = false } = {}) {
+    if (state.syncing) return;
+    state.syncing = true;
+    render();
+    try {
+      const res = await syncService.syncAll();
+      if (res.offline) {
+        if (!quiet) toast('No network. Surveys are safe in the offline queue.');
+        return;
+      }
+      if (!res.synced.length && !res.failed.length) {
+        if (!quiet) toast('Nothing to sync.');
+        return;
+      }
+      const notes = res.synced.filter((s) => s.note).map((s) => `${s.id}: ${s.note}`);
+      if (res.failed.length) toast(`${res.synced.length} synced, ${res.failed.length} will retry later.`, 4500);
+      else toast(notes.length ? `Synced. ${notes.join('; ')}` : `All ${res.synced.length} synced · Local copies cleared.`, 4500);
+    } catch (err) {
+      handleError(err, 'sync.all_failed');
+    } finally {
+      state.syncing = false;
+      await refreshDashboard();
+      render();
+    }
+  }
+
+  // ---------- event wiring ----------
+  const ACTIONS = {
+    'nav-home': () => (state.record && !isCompleted() ? openLeaveDialog() : goHome()),
+    'nav-start': () => startNewSurvey(),
+    back: () => {
+      if (state.screen === 'supervisor-record') return openSupervisor();
+      if (state.screen === 'verify') return go('capture');
+      else if (state.screen === 'submit' && !isCompleted()) return go('verify');
+      else if (isCompleted()) return goHome();
+      else openLeaveDialog();
+      return undefined;
+    },
+    'toggle-network': () => {
+      settings.update({ forceOffline: !settings.get().forceOffline });
+      toast(isOnline() ? 'Online (simulated)' : 'Offline mode (simulated)');
+      render();
+      return isOnline() ? syncAll({ quiet: true }) : undefined;
+    },
+    'select-template': (el) => {
+      const t = getTemplate(el.dataset.id);
+      settings.update({ templateId: t.id, prefix: t.prefix });
+      render();
+    },
+    start: () => startNewSurvey(),
+    resume: () => resumeDraft(),
+    sync: () => syncAll(),
+    consent: () => {
+      state.record.consent = true;
+      state.record.consent_at = now();
+      audit(state.record, [auditEntry({ type: AUDIT_TYPES.consent, at: now(), actor: actor(), notes: 'voice recording granted' })]);
+      render();
+      return saveNow();
+    },
+    'no-consent': () => {
+      state.record.consent = 'none';
+      audit(state.record, [auditEntry({ type: AUDIT_TYPES.consent, at: now(), actor: actor(), notes: 'voice declined, typed only' })]);
+      render();
+      return saveNow();
+    },
+    'set-lang': (el) => {
+      settings.update({ lang: el.dataset.lang });
+      if (state.recording) {
+        stopRecording();
+        startRecording();
+      } else render();
+    },
+    mic: () => (state.recording ? stopRecording() : startRecording()),
+    sample: (el) => {
+      const s = samples()[Number(el.dataset.index)];
+      if (!s) return undefined;
+      state.record.transcript = s.text;
+      render();
+      return saveNow();
+    },
+    extract: () => runExtraction(),
+    'to-verify': () => {
+      stopRecording();
+      go('verify');
+    },
+    opt: (el) => {
+      setFieldValue(el.dataset.key, el.dataset.value);
+      render();
+    },
+    'field-mic': (el) => fieldMic(el.dataset.key),
+    'speak-field': (el) => speakQuestion(el.dataset.key),
+    'to-submit': () => {
+      state.completed = null;
+      go('submit');
+    },
+    'to-capture': () => go('capture'),
+    complete: () => completeSurvey(),
+    home: () => goHome(),
+    next: () => startNewSurvey(),
+    'dialog-stay': () => {
+      state.modal = null;
+      render();
+    },
+    'dialog-leave': () => (state.leaveTarget === 'supervisor' ? goHome().then(openSupervisor) : goHome()),
+    'nav-supervisor': () => (state.record && !isCompleted() ? openLeaveDialog('supervisor') : goHome().then(openSupervisor)),
+    'sup-refresh': () => loadSupervisorReport(),
+    'sup-record': (el) => openSupervisorRecord(el.dataset.id),
+    'play-sample': () => playSample(),
+    'sign-out': () => signOut(),
+    'to-login': () => {
+      state.screen = 'login';
+      state.auth = { ...state.auth, demoAccounts: null, error: '' };
+      render();
+    },
+    'setup-demo': async () => {
+      try {
+        state.auth = { ...state.auth, demoAccounts: await auth.seedDemo(), error: '' };
+      } catch (err) {
+        state.auth = { ...state.auth, error: toUserMessage(err) };
+      }
+      render();
+    },
+    'sup-tab': (el) => {
+      state.screen = el.dataset.tab;
+      state.admin = { ...state.admin, teamError: '' };
+      if (state.screen === 'supervisor') return openSupervisor();
+      render();
+      return undefined;
+    },
+    'form-example': () => downloadExampleForm(),
+    'form-archive': (el) => {
+      templateStore.archive(el.dataset.id);
+      if (settings.get().templateId === el.dataset.id) settings.update({ templateId: listTemplates()[0].id, prefix: listTemplates()[0].prefix });
+      if (state.admin.importResult?.template?.id === el.dataset.id) state.admin.importResult = null;
+      toast('Form removed from the survey picker. Surveys already collected with it are kept.');
+      render();
+    },
+    'team-remove': (el) => {
+      try {
+        auth.removeUser(el.dataset.id);
+        toast(`${el.dataset.id} removed.`);
+      } catch (err) {
+        state.admin.teamError = toUserMessage(err);
+      }
+      render();
+    },
+    'load-demo': async () => {
+      const n = await supervisorSource.loadDemo({ now: now() });
+      toast(`Loaded ${n} demo households.`);
+      await loadSupervisorReport();
+    },
+  };
+
+  // ---------- supervisor ----------
+  async function loadSupervisorReport() {
+    const sup = state.supervisor;
+    sup.loading = true;
+    render();
+    try {
+      let records = await supervisorSource.list();
+      if (!records.length) {
+        await supervisorSource.loadDemo({ now: now() });
+        records = await supervisorSource.list();
+        logger.info('supervisor.demo_autoloaded', { count: records.length });
+      }
+      sup.hasDemo = records.some((r) => r.demo);
+      sup.report = buildSupervisorReport(records, { now: now(), days: sup.days, templateId: sup.templateId, enumeratorId: sup.enumeratorId });
+      if (sup.enumeratorId !== 'all' && !sup.report.filters.enumerators.includes(sup.enumeratorId)) {
+        sup.enumeratorId = 'all';
+        sup.report = buildSupervisorReport(records, { now: now(), days: sup.days, templateId: sup.templateId, enumeratorId: 'all' });
+      }
+    } catch (err) {
+      handleError(err, 'supervisor.load_failed');
+    } finally {
+      sup.loading = false;
+      render();
+    }
+  }
+
+  async function openSupervisor() {
+    state.screen = 'supervisor';
+    state.supervisor.detail = null;
+    await loadSupervisorReport();
+    win.scrollTo(0, 0);
+  }
+
+  async function openSupervisorRecord(id) {
+    const record = await supervisorSource.get(id);
+    if (!record) {
+      toast('That household is no longer available.');
+      return;
+    }
+    const template = getTemplate(record.survey_template_id);
+    const metrics = recordMetrics(record, template);
+    Object.assign(state.supervisor, { detail: record, detailMetrics: metrics, detailFlags: flagRecord(record, template, metrics) });
+    state.screen = 'supervisor-record';
+    render();
+    win.scrollTo(0, 0);
+  }
+
+  // ---------- sample recording (demo) ----------
+  let simulation = null;
+
+  /** Streams a bundled sample conversation into the transcript as if it were being heard live, then extracts. */
+  function playSample() {
+    if (state.simulating) return finishSample(true);
+    const list = samples().filter((s) => s.bundled);
+    if (!list.length) return undefined;
+    stopRecording();
+    stopSpeaking();
+    const t = template();
+    const idx = ((state.sampleIndex[t.id] ?? -1) + 1) % list.length;
+    state.sampleIndex[t.id] = idx;
+    const rec = state.record;
+    for (const [k, m] of Object.entries(rec.meta)) {
+      if (['voice', 'llm', 'local'].includes(m?.source)) {
+        delete rec.values[k];
+        delete rec.meta[k];
+      }
+    }
+    const text = list[idx].text;
+    const words = text.split(/\s+/);
+    const sim = { rec, text, timer: null, done: null };
+    simulation = sim;
+    state.simulating = true;
+    rec.transcript = '';
+    render();
+    setMicStatus(`Playing sample: ${list[idx].label}`);
+    let shown = 0;
+    const step = () => {
+      if (!state.simulating || state.record !== rec) return;
+      shown = Math.min(shown + 3, words.length);
+      rec.transcript = words.slice(0, shown).join(' ');
+      const ta = $('[data-input="transcript"]');
+      if (ta) ta.value = rec.transcript;
+      if (shown < words.length) sim.timer = win.setTimeout(step, 90);
+      else finishSample(false);
+    };
+    step();
+    return sim.done || undefined;
+  }
+
+  function finishSample(skipToEnd) {
+    if (!simulation) return undefined;
+    const sim = simulation;
+    win.clearTimeout(sim.timer);
+    if (skipToEnd) sim.rec.transcript = sim.text;
+    state.simulating = false;
+    simulation = null;
+    sim.done = state.record === sim.rec ? runExtraction() : Promise.resolve();
+    return sim.done;
+  }
+
+  // ---------- sign-in, team, forms ----------
+  function landingScreen() {
+    if (!auth.hasUsers()) return 'setup';
+    return state.user ? 'home' : 'login';
+  }
+
+  async function enterApp(user) {
+    state.user = user;
+    state.auth = { error: '', busy: false, demoAccounts: null, lastId: '' };
+    state.screen = 'home';
+    await refreshDashboard();
+    render();
+  }
+
+  async function signOut(reason = '') {
+    stopSpeaking();
+    stopRecording();
+    if (simulation) finishSample(false);
+    await saveNow();
+    auth.signOut();
+    logger.info('auth.signed_out', { reason: reason ? 'expired' : 'user' });
+    state.user = null;
+    state.record = null;
+    state.completed = null;
+    state.modal = null;
+    state.messages = [];
+    state.auth = { ...state.auth, error: reason, busy: false };
+    state.screen = 'login';
+    render();
+  }
+
+  const FORMS = {
+    async login(v) {
+      state.auth = { ...state.auth, busy: true, error: '', lastId: v.id || '' };
+      render();
+      try {
+        await enterApp(await auth.signIn(v.id, v.pin));
+      } catch (err) {
+        state.auth = { ...state.auth, busy: false, error: toUserMessage(err) };
+        render();
+      }
+    },
+    async setup(v) {
+      if (v.pin !== v.pin2) {
+        state.auth = { ...state.auth, error: 'The two PINs do not match.' };
+        render();
+        return;
+      }
+      state.auth = { ...state.auth, busy: true, error: '' };
+      render();
+      try {
+        await auth.createUser({ id: v.id, name: v.name, role: ROLES.supervisor, pin: v.pin });
+        await enterApp(await auth.signIn(v.id, v.pin));
+      } catch (err) {
+        state.auth = { ...state.auth, busy: false, error: toUserMessage(err) };
+        render();
+      }
+    },
+    async 'add-user'(v) {
+      state.admin = { ...state.admin, busy: true, teamError: '' };
+      render();
+      try {
+        const u = await auth.createUser({ id: v.id, name: v.name, role: v.role, pin: v.pin });
+        toast(`${u.name} (${u.id}) can now sign in on this device.`);
+      } catch (err) {
+        state.admin.teamError = toUserMessage(err);
+      } finally {
+        state.admin.busy = false;
+        render();
+      }
+    },
+  };
+
+  async function importForm(file) {
+    if (!file) return;
+    state.admin = { ...state.admin, importing: true, importResult: null };
+    render();
+    try {
+      if (file.size > 2_000_000) throw new ValidationError('Form too large', { userMessage: 'Form files must be smaller than 2 MB.' });
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const { template: t, warnings } = await importFormFile({ name: file.name, bytes }, { now: now() });
+      templateStore.save(t);
+      state.admin.importResult = { template: t, warnings };
+      logger.info('forms.imported', { templateId: t.id, questions: t.fields.length, warnings: warnings.length });
+    } catch (err) {
+      logger.warn('forms.import_failed', { error: err });
+      state.admin.importResult = { error: toUserMessage(err) };
+    } finally {
+      state.admin.importing = false;
+      render();
+    }
+  }
+
+  function downloadExampleForm() {
+    const blob = new Blob([writeXlsx(EXAMPLE_FORM)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = URL.createObjectURL(blob);
+    const a = doc.createElement('a');
+    a.href = url;
+    a.download = 'vanisurvey-example-xlsform.xlsx';
+    doc.body.appendChild(a);
+    a.click();
+    a.remove();
+    win.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ---------- access control ----------
+  const PUBLIC_ACTIONS = new Set(['setup-demo', 'to-login', 'toggle-network']);
+  const SUPERVISOR_ACTIONS = new Set(['nav-supervisor', 'sup-refresh', 'sup-record', 'load-demo', 'sup-tab', 'form-example', 'form-archive', 'team-remove']);
+  const PUBLIC_FORMS = new Set(['login', 'setup']);
+
+  function authorize(name, { isForm = false } = {}) {
+    if (isForm ? PUBLIC_FORMS.has(name) : PUBLIC_ACTIONS.has(name)) return true;
+    if (state.user && !auth.currentUser()) {
+      void signOut('Your session ended. Sign in again - your draft is saved on this device.');
+      return false;
+    }
+    if (!state.user) {
+      state.screen = landingScreen();
+      render();
+      return false;
+    }
+    const supervisorOnly = isForm ? name === 'add-user' : SUPERVISOR_ACTIONS.has(name);
+    if (supervisorOnly && state.user.role !== ROLES.supervisor) {
+      logger.warn('auth.forbidden', { action: name, userId: state.user.id });
+      toast('Only a supervisor can open this.');
+      return false;
+    }
+    return true;
+  }
+
+  function handleSubmit(e) {
+    const form = e.target.closest?.('form[data-form]');
+    if (!form) return;
+    e.preventDefault();
+    const name = form.dataset.form;
+    const values = Object.fromEntries(new win.FormData(form).entries());
+    if (!FORMS[name] || !authorize(name, { isForm: true })) return;
+    Promise.resolve().then(() => FORMS[name](values)).catch((err) => handleError(err, 'form.failed', { form: name }));
+  }
+
+  function handleClick(e) {
+    const el = e.target.closest('[data-action]');
+    if (!el || el.disabled) return;
+    const action = guardedActions[el.dataset.action];
+    if (!action) return;
+    e.preventDefault();
+    Promise.resolve()
+      .then(() => action(el))
+      .catch((err) => handleError(err, 'action.failed', { action: el.dataset.action }));
+  }
+
+  function handleInput(e) {
+    const el = e.target;
+    switch (el.dataset?.input) {
+      case 'prefix': {
+        const s = settings.update({ prefix: el.value });
+        if (el.value !== s.prefix) el.value = s.prefix;
+        const next = $('[data-ref="next-id"]');
+        if (next) next.textContent = settings.peekRecordId();
+        break;
+      }
+      case 'enumerator': {
+        const s = settings.update({ enumeratorId: el.value });
+        if (el.value !== s.enumeratorId) el.value = s.enumeratorId;
+        break;
+      }
+      case 'transcript':
+        state.record.transcript = el.value;
+        saveSoon();
+        break;
+      case 'field':
+        setFieldValue(el.dataset.key, el.value);
+        el.closest('.field')?.classList.toggle('empty', isEmpty(state.record.values[el.dataset.key]));
+        refreshMissing();
+        break;
+      default:
+    }
+  }
+
+  const guardedActions = Object.fromEntries(Object.entries(ACTIONS).map(([name, fn]) => [name, (el) => (authorize(name) ? fn(el) : undefined)]));
+
+  function handleChange(e) {
+    const el = e.target;
+    if (el.dataset?.input === 'form-file') {
+      const file = el.files?.[0];
+      el.value = '';
+      if (authorize('form-archive')) void importForm(file);
+      return;
+    }
+    try {
+      if (el.dataset?.input === 'adapter') settings.update({ adapter: el.value });
+      else if (el.dataset?.input === 'llm') {
+        settings.update({ llmEndpoint: el.value });
+        toast(el.value.trim() ? 'Verification endpoint saved.' : 'Using on-device verifier.');
+      } else if (el.dataset?.input === 'field') render();
+      else if (el.dataset?.input === 'sup-days') {
+        state.supervisor.days = Number(el.value) || 7;
+        void loadSupervisorReport();
+      } else if (el.dataset?.input === 'sup-template') {
+        state.supervisor.templateId = el.value;
+        void loadSupervisorReport();
+      } else if (el.dataset?.input === 'sup-enumerator') {
+        state.supervisor.enumeratorId = el.value;
+        void loadSupervisorReport();
+      }
+    } catch (err) {
+      if (err instanceof ValidationError) toast(err.userMessage, 5000);
+      else handleError(err, 'settings.update_failed');
+    }
+  }
+
+  // Chart tooltip: one floating element; text set via textContent so data can never inject markup.
+  let tip = null;
+  function showTip(e) {
+    const target = e.target.closest?.('[data-tip]');
+    if (!target) return;
+    if (!tip) {
+      tip = doc.createElement('div');
+      tip.className = 'viz-tip';
+      tip.setAttribute('role', 'tooltip');
+      doc.body.appendChild(tip);
+    }
+    tip.textContent = target.dataset.tip;
+    const box = target.getBoundingClientRect();
+    tip.style.left = `${Math.round(box.left + box.width / 2 + win.scrollX)}px`;
+    tip.style.top = `${Math.round(box.top + win.scrollY - 8)}px`;
+    tip.hidden = false;
+  }
+
+  function hideTip(e) {
+    if (tip && e.target.closest?.('[data-tip]')) tip.hidden = true;
+  }
+
+  function handlePopState() {
+    if (state.screen !== 'home' && state.record) {
+      win.history.pushState({ vs: 1 }, '');
+      openLeaveDialog();
+    }
+  }
+
+  function handlePageHide() {
+    if (state.record) void saveNow();
+  }
+
+  return {
+    state,
+    actions: guardedActions,
+    forms: Object.fromEntries(Object.keys(FORMS).map((name) => [name, (values) => (authorize(name, { isForm: true }) ? FORMS[name](values) : undefined)])),
+    importForm: (file) => (authorize('form-archive') ? importForm(file) : undefined),
+    async start() {
+      root.addEventListener('click', handleClick);
+      overlay.addEventListener('click', handleClick);
+      root.addEventListener('input', handleInput);
+      root.addEventListener('change', handleChange);
+      root.addEventListener('submit', handleSubmit);
+      root.addEventListener('pointerover', showTip);
+      root.addEventListener('pointerout', hideTip);
+      root.addEventListener('focusin', showTip);
+      root.addEventListener('focusout', hideTip);
+      win.addEventListener('popstate', handlePopState);
+      win.addEventListener('pagehide', handlePageHide);
+      doc.addEventListener('visibilitychange', () => doc.hidden && handlePageHide());
+      win.addEventListener('online', () => {
+        render();
+        if (isOnline()) void syncAll({ quiet: true });
+      });
+      win.addEventListener('offline', render);
+      state.user = auth.currentUser();
+      state.screen = landingScreen();
+      if (state.user) await refreshDashboard();
+      render();
+    },
+  };
+}
