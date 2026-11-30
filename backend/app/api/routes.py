@@ -6,6 +6,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.api.schemas import ExtractRequest, MapRequest, TranslateRequest
+from app.core.config import get_settings
 from app.services.form_schema import build_summary, form_from_template
 from app.services.llm_mapper import SarvamMapper
 from app.services.pipeline import load_form, map_transcript
@@ -27,7 +28,7 @@ def get_mapper() -> SarvamMapper:
 
 @router.get("/health")
 def health() -> dict:
-    return {"ok": True}
+    return {"ok": True, "sarvam_configured": bool(get_settings().sarvam_api_key.strip())}
 
 
 @router.get("/api/form")

@@ -148,7 +148,8 @@ h1, h2 { font-size: 18px; margin: 0; letter-spacing: -.01em; }
 .mic.rec { background: linear-gradient(135deg, #dc2626, #991b1b); box-shadow: 0 10px 26px rgba(220, 38, 38, .4); }
 .mic:disabled { background: #94a3b8; box-shadow: none; cursor: not-allowed; }
 .mic-label { font-weight: 800; font-size: 15px; }
-#data-ref="mic-status" { min-height: 20px; margin-top: 2px; }
+.mic-label.live { color: #b42323; }
+.mic-status { min-height: 36px; margin-top: 5px; }
 .wave { display: flex; align-items: center; justify-content: center; gap: 3px; height: 24px; margin-top: 10px; }
 .wave i { display: block; width: 3px; height: 6px; border-radius: 99px; background: #cbd5e1; transition: height .09s; }
 .wave.on i { background: var(--p); }

@@ -108,7 +108,8 @@ export function createWebSpeechAdapter({ SpeechRecognition, isOnline, schedule =
           r.start();
           current = r;
         } catch {
-          restart();
+          if (started) restart();
+          else fail('init-failed');
         }
       }
       boot();
