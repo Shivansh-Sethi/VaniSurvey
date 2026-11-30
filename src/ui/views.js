@@ -243,15 +243,25 @@ export function renderCapture(vm) {
   if (!rec.consent) return renderConsent(vm);
   const voiceOff = rec.consent === 'none';
   const samples = vm.samples.map((s, i) => `<button data-action="sample" data-index="${i}">${esc(s.label)}</button>`).join('');
-  const micLabel = vm.recording ? 'Recording, click to stop' : voiceOff ? 'Voice off · type the conversation' : 'Click to record the conversation';
+  const micLabel = vm.recording ? 'Recording now · click to stop'
+    : vm.simulating ? 'Sample conversation in progress'
+      : voiceOff ? 'Voice off · type the conversation'
+        : vm.adapterId === 'wispr' ? 'Ready for Wispr Flow · use its hotkey to speak'
+          : vm.adapterId === 'manual' ? 'Manual entry selected · type below'
+            : 'Click to start microphone recording';
+  const micActionLabel = voiceOff ? 'Voice input is off'
+    : vm.recording ? 'Stop recording'
+      : vm.adapterId === 'wispr' ? 'Focus transcript for Wispr Flow'
+        : vm.adapterId === 'manual' ? 'Focus transcript for typing'
+          : 'Start microphone recording';
   const body = `<div class="grid cap-grid">
     <div class="col sticky"><div class="card mic-card">
       <div class="mic-wrap ${vm.recording || vm.simulating ? 'rec' : ''}"><span class="ring r1"></span><span class="ring r2"></span>
-        <button class="mic ${vm.recording ? 'rec' : ''}" data-action="mic" ${voiceOff ? 'disabled' : ''} aria-pressed="${vm.recording}" aria-label="${vm.recording ? 'Stop recording' : 'Start recording'}">
+        <button class="mic ${vm.recording ? 'rec' : ''}" data-action="mic" ${voiceOff || vm.simulating || vm.verifying ? 'disabled' : ''} aria-pressed="${vm.recording}" aria-label="${micActionLabel}">
           ${icon(vm.recording ? 'stop' : 'mic', 36)}</button></div>
-      <div class="mic-label">${esc(micLabel)}</div>
-      ${vm.hasBundledSample ? `<button class="btn ghost sm sample-rec ${vm.simulating ? 'on' : ''}" data-action="play-sample">${icon(vm.simulating ? 'stop' : 'play', 15)} ${vm.simulating ? 'Stop' : 'Use sample recording'}</button>` : ''}
-      <div class="small" data-ref="mic-status" aria-live="polite">${vm.recording ? 'Listening...' : voiceOff ? '' : esc(vm.speechHint)}</div>
+      <div class="mic-label ${vm.recording || vm.simulating ? 'live' : ''}" aria-live="polite">${esc(micLabel)}</div>
+      ${vm.hasBundledSample ? `<button class="btn ghost sm sample-rec ${vm.simulating ? 'on' : ''}" data-action="play-sample" ${vm.verifying ? 'disabled' : ''}>${icon(vm.simulating ? 'stop' : 'play', 15)} ${vm.simulating ? 'Stop' : 'Use sample recording'}</button>` : ''}
+      <div class="small mic-status" data-ref="mic-status" role="status" aria-live="polite">${vm.simulating ? 'Playing sample conversation...' : vm.recording ? 'Listening...' : voiceOff ? '' : esc(vm.speechHint)}</div>
       <canvas class="waveform" data-ref="wave" aria-hidden="true"></canvas>
       <span class="adapter">${esc(vm.adapterLabel)}</span>
     </div></div>

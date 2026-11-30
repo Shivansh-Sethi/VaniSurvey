@@ -1,4 +1,6 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -29,6 +31,21 @@ class FakeLLM:
 
 def a(fid, value, spoken=None):
     return {"field_id": fid, "spoken_text": spoken or str(value), "value": value}
+
+
+class HealthEndpointTest(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+
+    def test_health_reports_only_whether_sarvam_is_configured(self):
+        for api_key, expected in (("", False), ("configured", True)):
+            with self.subTest(configured=expected), patch(
+                "app.api.routes.get_settings",
+                return_value=SimpleNamespace(sarvam_api_key=api_key),
+            ):
+                response = self.client.get("/health")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"ok": True, "sarvam_configured": expected})
 
 
 class FormFromTemplateTest(unittest.TestCase):

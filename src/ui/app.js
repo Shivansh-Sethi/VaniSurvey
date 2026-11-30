@@ -83,6 +83,31 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   const extractEndpoint = () => settings.get().llmEndpoint || defaultEndpoint;
   const speechHint = () => speechUnavailableReason({ SpeechRecognition: speech.SR, secureContext: win.isSecureContext, online: isOnline() });
   const $ = (sel) => root.querySelector(sel);
+  const SARVAM_KEY_WARNING = 'Sarvam API key is missing. Local extraction will be used; results may be incomplete. Set SARVAM_API_KEY in the backend configuration.';
+
+  async function sarvamKeyMissing() {
+    if (settings.get().llmEndpoint || !fetchImpl) return false;
+    try {
+      const base = new URL(defaultEndpoint || '/api/extract', win.location.origin);
+      const endpoint = new URL('/health', base).toString();
+      const response = await fetchImpl(endpoint, { method: 'GET', cache: 'no-store' });
+      if (!response.ok) {
+        logger.warn('extract.health_check_failed', { status: response.status });
+        return false;
+      }
+      const health = await response.json();
+      return health?.sarvam_configured === false;
+    } catch (err) {
+      logger.warn('extract.health_check_failed', { error: err });
+      return false;
+    }
+  }
+
+  async function warnIfSarvamKeyMissing() {
+    const missing = await sarvamKeyMissing();
+    if (missing) toast(SARVAM_KEY_WARNING, 7000);
+    return missing;
+  }
 
   // ---------- feedback ----------
   function toast(text, ms = TOAST_MS) {
@@ -170,12 +195,16 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
   // ---------- rendering ----------
   function samples() {
     const t = template();
-    const bundled = [...(SAMPLES[t.id] || []), ...(t.samples || [])].map(({ label, text }) => ({ label, text, bundled: true }));
+    const bundled = [...(SAMPLES[t.id] || []), ...(t.samples || [])].map((sample) => {
+      const [label, text] = Array.isArray(sample) ? sample : [sample.label, sample.text];
+      return { label, text, bundled: true };
+    });
     const cached = settings.cachedPhrases().map((text, i) => ({ label: `Cached #${i + 1}`, text }));
     return [...bundled, ...cached];
   }
 
   function viewModel() {
+    const adapter = activeAdapter();
     return {
       screen: state.screen,
       record: state.record,
@@ -205,8 +234,11 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       drafts: state.drafts,
       draftCount: state.draftCount,
       adapterOptions: speech.adapters.map((a) => ({ id: a.id, label: a.label, available: a.available() })),
-      adapterLabel: activeAdapter().label,
-      speechHint: activeAdapter().id === 'wispr' ? WISPR_HINT : activeAdapter().id === 'webspeech' ? speechHint() : '',
+      adapterId: adapter.id,
+      adapterLabel: adapter.label,
+      speechHint: adapter.id === 'wispr' ? WISPR_HINT
+        : adapter.id === 'manual' ? 'Manual input selected. Type below or tap a cached phrase.'
+          : adapter.id === 'webspeech' ? speechHint() : '',
       samples: samples(),
       storageWarning: state.storageWarning,
       supervisor: state.supervisor,
@@ -675,13 +707,19 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
       return;
     }
     settings.cachePhrase(rec.transcript);
+    state.verifying = true;
+    state.messages = [{ kind: 'info', en: 'Checking extraction setup...', hi: 'एक्सट्रैक्शन सेटअप जाँचा जा रहा है...' }];
+    render();
+    const sarvamMissing = await warnIfSarvamKeyMissing();
+    state.verifying = false;
+    if (state.record !== rec) return;
 
     // Sarvam (via the backend) is the primary extractor when online; on-device regex is the fallback.
     let found = null;
     let source = 'voice';
     let remoteIssues = [];
     const endpoint = extractEndpoint();
-    if (endpoint && isOnline() && fetchImpl) {
+    if (!sarvamMissing && endpoint && isOnline() && fetchImpl) {
       state.verifying = true;
       state.messages = []; // the disabled button already shows that work is in progress
       render();
@@ -877,6 +915,7 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     extract: () => runExtraction(),
     'to-verify': () => {
       stopRecording();
+      void warnIfSarvamKeyMissing();
       go('verify');
     },
     opt: (el) => {
@@ -1136,6 +1175,9 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     const t = template();
     const idx = ((state.sampleIndex[t.id] ?? -1) + 1) % list.length;
     state.sampleIndex[t.id] = idx;
+    if (typeof list[idx].text !== 'string' || !list[idx].text.trim()) {
+      throw new ValidationError('The selected sample conversation has no transcript.');
+    }
     const rec = state.record;
     for (const [k, m] of Object.entries(rec.meta)) {
       if (['voice', 'llm', 'local'].includes(m?.source)) {
@@ -1172,7 +1214,15 @@ export function createApp({ root, overlay, win, repo, settings, syncService, sup
     if (skipToEnd) sim.rec.transcript = sim.text;
     state.simulating = false;
     simulation = null;
-    sim.done = state.record === sim.rec ? runExtraction() : Promise.resolve();
+    sim.done = Promise.resolve()
+      .then(() => (state.record === sim.rec ? runExtraction() : undefined))
+      .catch((err) => {
+        logger.error('sample.playback_failed', { recordId: sim.rec.record_id, error: err });
+        if (state.record !== sim.rec) return;
+        state.messages = [{ kind: 'warn', mic: true, en: 'The sample conversation could not be processed. Try again or type the conversation below.' },
+          ...state.messages.filter((message) => !message.mic)];
+        render();
+      });
     return sim.done;
   }
 
